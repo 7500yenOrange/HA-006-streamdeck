@@ -30,10 +30,10 @@ function Invoke-YtTick($ctx) {
         $Shared.YtSeen = $now
         $Shared.YtPaused = [bool]$s.paused
         # サムネイルは PC 側で取得して端末へ送る (端末はネットに出なくてよい)
-        $ids = @(@($s.id) + @($s.cands | ForEach-Object { $_.id }) | Where-Object { $_ -match '^[\w-]{6,20}$' } | Select-Object -Unique)
+        $ids = @(@($s.id) + @($s.feed.items | ForEach-Object { $_.id }) + @($s.cands | ForEach-Object { $_.id }) | Where-Object { $_ -match '^[\w-]{6,20}$' } | Select-Object -Unique)
         $fetched = 0
         foreach ($id in $ids) {
-            if ($Shared.Thumbs.ContainsKey($id) -or $fetched -ge 4) { continue }
+            if ($Shared.Thumbs.ContainsKey($id) -or $fetched -ge 6) { continue }
             try {
                 $wc = New-Object Net.WebClient
                 $Shared.Thumbs[$id] = [Convert]::ToBase64String($wc.DownloadData("https://i.ytimg.com/vi/$id/mqdefault.jpg"))

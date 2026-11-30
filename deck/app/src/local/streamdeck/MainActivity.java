@@ -641,6 +641,64 @@ public class MainActivity extends Activity {
 
         void addHit(RectF rr, String cmd) { hits.add(new Hit(new RectF(rr), cmd)); }
 
+        // ---- 一覧の切り替え ----
+        final String[] SRC_KEYS = { "next", "subs", "wl", "history", "search" };
+        final String[] SRC_NAMES = { "次の候補", "登録チャンネル", "後で見る", "履歴", "🔍 検索" };
+        String ytSource = "next";
+        String ytQuery = "";
+
+        void selectSource(String key) {
+            candOff = 0;
+            if (key.equals("search")) { askSearch(); return; }
+            ytSource = key;
+            if (!key.equals("next")) {
+                if (out == null) { toast("PC に接続されていません"); return; }
+                send("YT feed " + key);   // タブを押すたびに取り直す
+            }
+            invalidate();
+        }
+
+        // 検索ワードの入力 (端末のキーボードは英字のみ。ローマ字でも日本語の動画が見つかる)
+        void askSearch() {
+            final android.widget.EditText et = new android.widget.EditText(getContext());
+            et.setSingleLine(true);
+            et.setText(ytQuery);
+            et.setSelectAllOnFocus(true);
+            et.setHint("例: sakura miko");
+            et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+            final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(getContext())
+                    .setTitle("YouTube を検索")
+                    .setView(et)
+                    .setPositiveButton("検索", new android.content.DialogInterface.OnClickListener() {
+                        public void onClick(android.content.DialogInterface d, int w) { runSearch(et.getText().toString()); }
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .create();
+            et.setOnEditorActionListener(new android.widget.TextView.OnEditorActionListener() {
+                public boolean onEditorAction(android.widget.TextView v, int id, android.view.KeyEvent ev) {
+                    runSearch(et.getText().toString());
+                    dlg.dismiss();
+                    return true;
+                }
+            });
+            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            dlg.show();
+            et.requestFocus();
+        }
+
+        void runSearch(String q) {
+            q = q.replace('\n', ' ').trim();
+            if (q.isEmpty()) return;
+            if (q.length() > 100) q = q.substring(0, 100);
+            ytQuery = q;
+            ytSource = "search";
+            candOff = 0;
+            if (out == null) toast("PC に接続されていません");
+            else send("YT search " + q);
+            hideUi();
+            invalidate();
+        }
+
         void drawYt(Canvas cv) {
             hits.clear();
             float W = getWidth(), H = getHeight(), pad = Math.min(W, H) * 0.014f;
@@ -710,17 +768,43 @@ public class MainActivity extends Activity {
                 p.setTextSize(th * 0.11f);
                 cv.drawText((paused ? "❚❚ " : "▶ ") + fmtTime(t) + (d > 0 ? " / " + fmtTime(d) : ""), x0, by - th * 0.05f, p);
 
-                // ---- 中段: 次の候補 (3 列 × 2 行、右端の ‹ › で送る) ----
-                JSONArray cands = yt.optJSONArray("cands");
+                // ---- 中段の上: 一覧の切り替えタブ (次の候補 / 登録チャンネル / 後で見る / 履歴 / 検索) ----
+                float tabH = H * 0.07f, tabW = W / SRC_KEYS.length;
+                for (int k = 0; k < SRC_KEYS.length; k++) {
+                    r.set(k * tabW + pad, th, (k + 1) * tabW - pad, th + tabH - pad / 2);
+                    boolean on = SRC_KEYS[k].equals(ytSource), down = pressedHit == hits.size();
+                    addHit(r, "SRC " + SRC_KEYS[k]);
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(on ? 0xFFDC2626 : down ? 0xFF374151 : 0xFF1F2937);
+                    cv.drawRoundRect(r, tabH * 0.3f, tabH * 0.3f, p);
+                    String tl = SRC_NAMES[k] + (SRC_KEYS[k].equals("search") && on && !ytQuery.isEmpty() ? "：" + ytQuery : "");
+                    p.setTextAlign(Paint.Align.CENTER);
+                    p.setColor(Color.WHITE);
+                    p.setTextSize(fit(tl, r.width() * 0.9f, r.height() * 0.5f));
+                    drawLines(cv, tl, r.centerX(), r.centerY());
+                }
+
+                // ---- 中段: 選んだ一覧 (3 列 × 2 行、右端の ‹ › で送る) ----
+                JSONArray cands;
+                String empty;
+                if (ytSource.equals("next")) {
+                    cands = yt.optJSONArray("cands");
+                    empty = "次の候補を読み込み中…";
+                } else {
+                    JSONObject fd = yt.optJSONObject("feed");
+                    boolean mine = fd != null && ytSource.equals(fd.optString("kind")) && (!ytSource.equals("search") || ytQuery.equals(fd.optString("q")));
+                    cands = mine ? fd.optJSONArray("items") : null;
+                    empty = !mine || fd.optBoolean("loading") ? "読み込み中…" : fd.optString("error", "動画がありません");
+                }
                 int total = cands == null ? 0 : cands.length(), per = 6;
                 if (candOff >= total) candOff = 0;
-                float aw = total > per ? W * 0.05f : 0, gy0 = th, gh = cy0 - th;
+                float aw = total > per ? W * 0.05f : 0, gy0 = th + tabH, gh = cy0 - gy0;
                 float cellW = (W - aw) / 3f, cellH = gh / 2f;
                 if (total == 0) {
                     p.setTextAlign(Paint.Align.CENTER);
                     p.setColor(0xFF6B7280);
-                    p.setTextSize(cellH * 0.16f);
-                    drawLines(cv, "次の候補を読み込み中…", W / 2f, gy0 + gh / 2f);
+                    p.setTextSize(Math.min(cellH * 0.2f, H * 0.035f));
+                    drawLines(cv, empty, W / 2f, gy0 + gh / 2f);
                 }
                 for (int k = 0; k < per && candOff + k < total; k++) {
                     JSONObject c = cands.optJSONObject(candOff + k);
@@ -797,6 +881,7 @@ public class MainActivity extends Activity {
                     if (k < 0 || k >= hits.size() || !hits.get(k).r.contains(x, y)) return true;
                     String cmd = hits.get(k).cmd;
                     if (cmd.equals("NAV")) turnPage(SystemClock.uptimeMillis() - downT > 500 ? -1 : 1);
+                    else if (cmd.startsWith("SRC ")) selectSource(cmd.substring(4));
                     else if (cmd.equals("CANDNEXT")) { candOff += 6; invalidate(); }
                     else if (cmd.equals("CANDPREV")) { candOff = Math.max(0, candOff - 6); invalidate(); }
                     else if (out == null) toast("PC に接続されていません");
@@ -805,7 +890,7 @@ public class MainActivity extends Activity {
                         if (cmd.equals("toggle") && yt != null) {   // 反応を待たずに表示だけ先に切り替える
                             try { yt.put("t", yt.optDouble("t", 0) + (yt.optBoolean("paused", true) ? 0 : (SystemClock.uptimeMillis() - ytAt) / 1000.0)); yt.put("paused", !yt.optBoolean("paused", true)); ytAt = SystemClock.uptimeMillis(); } catch (JSONException ignored) { }
                         }
-                        if (cmd.startsWith("open")) candOff = 0;
+                        if (cmd.startsWith("open")) { candOff = 0; ytSource = "next"; }   // 開いたら、その動画の次の候補へ
                     }
                     return true;
                 }

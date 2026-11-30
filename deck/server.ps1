@@ -185,7 +185,7 @@ function Invoke-DeckLine([string]$line, $writer) {
         'YT' {
             # 端末の YouTube ページからの操作 → 拡張機能が次に問い合わせた時に渡す
             $c = $line.Substring(3)
-            if ($c -notmatch '^(toggle|next|prev|seek -?\d+|vol -?\d+|open [\w-]{6,20})$') { return }
+            if ($c -notmatch '^(toggle|next|prev|seek -?\d+|vol -?\d+|open [\w-]{6,20}|feed (subs|wl|history)|search [^\r\n]{1,100})$') { return }
             if (([DateTime]::UtcNow - $Shared.YtSeen).TotalSeconds -gt 6) {
                 Send-Line $writer 'MSG YouTube が見つかりません (Chrome で YouTube を開き、拡張機能を入れてください)'
                 return

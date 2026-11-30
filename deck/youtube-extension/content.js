@@ -84,6 +84,7 @@
       muted: v ? v.muted : false,
       ad: !!document.querySelector(".ad-showing"),
       cands: candidates(),
+      feed,
     };
   }
 
@@ -100,10 +101,73 @@
     else fallback();
   }
 
+  // ---- 次の候補以外の一覧 (登録チャンネル / 後で見る / 履歴 / 検索) ----
+  // YouTube のページを裏で読み込み、埋め込まれている ytInitialData から動画を取り出す (ログイン中の Cookie で取得)
+  let feed = null; // { kind, q, items, loading, error }
+  const FEED_URL = { subs: "/feed/subscriptions", wl: "/playlist?list=WL", history: "/feed/history" };
+
+  function txt(t) {
+    if (!t) return "";
+    if (typeof t === "string") return t;
+    if (t.simpleText) return t.simpleText;
+    if (t.content) return t.content;
+    if (Array.isArray(t.runs)) return t.runs.map((r) => r.text).join("");
+    return "";
+  }
+
+  function collectVideos(root) {
+    const out = [], seen = new Set();
+    const add = (id, title, channel) => {
+      if (!id || seen.has(id) || !/^[\w-]{6,20}$/.test(id) || !title) return;
+      seen.add(id);
+      out.push({ id, title: clean(title).slice(0, 120), channel: clean(channel).slice(0, 60) });
+    };
+    const walk = (o, depth) => {
+      if (!o || typeof o !== "object" || depth > 60 || out.length >= 40) return;
+      const r = o.videoRenderer || o.gridVideoRenderer || o.compactVideoRenderer || o.playlistVideoRenderer;
+      if (r && r.videoId) {
+        add(r.videoId, txt(r.title), txt(r.ownerText) || txt(r.shortBylineText) || txt(r.longBylineText));
+      }
+      const lk = o.lockupViewModel;
+      if (lk && lk.contentId && (!lk.contentType || /VIDEO/.test(lk.contentType))) {
+        const md = lk.metadata && lk.metadata.lockupMetadataViewModel;
+        const rows = md && md.metadata && md.metadata.contentMetadataViewModel && md.metadata.contentMetadataViewModel.metadataRows;
+        const ch = rows && rows[0] && rows[0].metadataParts && rows[0].metadataParts[0] && txt(rows[0].metadataParts[0].text);
+        add(lk.contentId, md && txt(md.title), ch);
+      }
+      for (const k in o) { const x = o[k]; if (x && typeof x === "object") walk(x, depth + 1); }
+    };
+    walk(root, 0);
+    return out;
+  }
+
+  async function loadFeed(kind, q) {
+    feed = { kind, q: q || "", items: [], loading: true };
+    try {
+      const url = kind === "search" ? "/results?search_query=" + encodeURIComponent(q) : FEED_URL[kind];
+      const html = await (await fetch(url, { credentials: "include" })).text();
+      const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/s) || html.match(/ytInitialData"?\]?\s*=\s*(\{.*?\});/s);
+      if (!m) throw new Error("一覧を読み取れませんでした");
+      const items = collectVideos(JSON.parse(m[1]));
+      feed = { kind, q: q || "", items, loading: false, error: items.length ? "" : (kind === "wl" || kind === "history" || kind === "subs" ? "動画がありません（ログインが必要な場合があります）" : "見つかりませんでした") };
+    } catch (e) {
+      feed = { kind, q: q || "", items: [], loading: false, error: String(e.message || e) };
+    }
+  }
+
   function run(cmdLine) {
-    const [cmd, arg] = String(cmdLine).split(" ");
+    const line = String(cmdLine);
+    const sp = line.indexOf(" ");
+    const cmd = sp < 0 ? line : line.slice(0, sp);
+    const arg = sp < 0 ? "" : line.slice(sp + 1);
     const v = video();
     switch (cmd) {
+      case "feed":
+        if (FEED_URL[arg]) loadFeed(arg);
+        return;
+      case "search":
+        if (arg.trim()) loadFeed("search", arg.trim().slice(0, 100));
+        return;
       case "toggle":
         if (v) v.paused ? v.play() : v.pause();
         break;
