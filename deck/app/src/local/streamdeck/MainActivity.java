@@ -1,0 +1,918 @@
+package local.streamdeck;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.util.Base64;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * USB (adb reverse) 経由で PC の server.ps1 と TCP 接続し、
+ * 受け取った設定でボタンを描画・押下を PC に送る。
+ */
+public class MainActivity extends Activity {
+    static final int PORT = 8765;
+
+    final Handler ui = new Handler(Looper.getMainLooper());
+    final ExecutorService sender = Executors.newSingleThreadExecutor();
+    DeckView deck;
+    volatile int gen;
+    volatile boolean running;
+    volatile Socket sock;
+    volatile PrintWriter out;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+        deck = new DeckView(this);
+        setContentView(deck);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        hideUi();
+        running = true;
+        final int g = ++gen;
+        new Thread(new Runnable() {
+            public void run() { netLoop(g); }
+        }, "deck-net").start();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        running = false;
+        gen++;
+        closeSock();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideUi();
+    }
+
+    void hideUi() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+    }
+
+    boolean alive(int g) { return running && g == gen; }
+
+    void closeSock() {
+        Socket s = sock;
+        sock = null;
+        out = null;
+        if (s != null) try { s.close(); } catch (IOException ignored) { }
+    }
+
+    // ---------------- network ----------------
+
+    void netLoop(int g) {
+        while (alive(g)) {
+            final Socket s = new Socket();
+            try {
+                s.connect(new InetSocketAddress("127.0.0.1", PORT), 2000);
+                s.setSoTimeout(8000);
+                s.setTcpNoDelay(true);
+                BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+                final PrintWriter w = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), "UTF-8"), true);
+                sock = s;
+                out = w;
+                w.println("HELLO " + Build.MODEL);
+                new Thread(new Runnable() {
+                    public void run() {
+                        while (sock == s && !s.isClosed()) {
+                            w.println("PING");
+                            SystemClock.sleep(2000);
+                        }
+                    }
+                }, "deck-ping").start();
+                String line;
+                while (alive(g) && (line = in.readLine()) != null) handle(line);
+            } catch (Exception ignored) {
+            } finally {
+                try { s.close(); } catch (IOException ignored) { }
+                if (sock == s) { sock = null; out = null; }
+                ui.post(new Runnable() { public void run() { deck.setConnected(false); } });
+            }
+            SystemClock.sleep(1000);
+        }
+    }
+
+    void send(final String msg) {
+        sender.execute(new Runnable() {
+            public void run() {
+                PrintWriter w = out;
+                if (w != null) w.println(msg);
+            }
+        });
+    }
+
+    void handle(String line) {
+        int sp = line.indexOf(' ');
+        final String cmd = sp < 0 ? line : line.substring(0, sp);
+        final String arg = sp < 0 ? "" : line.substring(sp + 1);
+        ui.post(new Runnable() {
+            public void run() {
+                if (cmd.equals("CONFIG")) {
+                    try {
+                        JSONObject c = new JSONObject(arg);
+                        deck.setConfig(c);
+                        deck.setConnected(true);
+                        applyOrientation(c.optString("orientation", "landscape"));
+                    } catch (JSONException e) {
+                        toast("設定JSONエラー: " + e.getMessage());
+                    }
+                } else if (cmd.equals("OK") || cmd.equals("ERR")) {
+                    String[] p = arg.split(" ", 3);
+                    try {
+                        int pg = Integer.parseInt(p[0]), i = Integer.parseInt(p[1]);
+                        // 成功した時だけトグル状態を進める (2回タップ/長押しの動作では進めない)
+                        boolean tap = p.length < 3 || !(p[2].equals("double") || p[2].equals("hold"));
+                        if (cmd.equals("OK") && tap) deck.flipState(pg, i);
+                        deck.flash(pg, i, cmd.equals("OK"));
+                    } catch (Exception ignored) { }
+                    if (cmd.equals("ERR") && p.length > 2) toast(p[2]);
+                } else if (cmd.equals("YT")) {
+                    deck.setYt(arg);
+                } else if (cmd.equals("YTIMG")) {
+                    int s2 = arg.indexOf(' ');
+                    if (s2 > 0) deck.putThumb(arg.substring(0, s2), arg.substring(s2 + 1));
+                } else if (cmd.equals("STATE")) {
+                    String[] p = arg.split(" ");
+                    try { deck.setState(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
+                    catch (Exception ignored) { }
+                } else if (cmd.equals("AUTO")) {
+                    try { deck.auto(Integer.parseInt(arg.trim())); } catch (NumberFormatException ignored) { }
+                } else if (cmd.equals("MSG")) {
+                    toast(arg);
+                }
+            }
+        });
+    }
+
+    void applyOrientation(String o) {
+        int want = "portrait".equals(o) ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                : "auto".equals(o) ? ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        if (getRequestedOrientation() != want) setRequestedOrientation(want);
+    }
+
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    // ---------------- view ----------------
+
+    // YouTube ページのタップ領域
+    static class Hit {
+        final RectF r;
+        final String cmd;
+        Hit(RectF r, String cmd) { this.r = r; this.cmd = cmd; }
+    }
+
+    static String fmtTime(double sec) {
+        int s = (int) Math.max(0, sec), h = s / 3600, m = (s / 60) % 60;
+        return h > 0 ? String.format("%d:%02d:%02d", h, m, s % 60) : String.format("%d:%02d", m, s % 60);
+    }
+
+    static int parseColor(String s, int def) {
+        if (s == null || s.isEmpty()) return def;
+        try { return Color.parseColor(s); } catch (Exception e) { return def; }
+    }
+
+    static int darken(int c, float f) {
+        return Color.argb(Color.alpha(c), (int) (Color.red(c) * (1 - f)),
+                (int) (Color.green(c) * (1 - f)), (int) (Color.blue(c) * (1 - f)));
+    }
+
+    class DeckView extends View {
+        JSONObject cfg;
+        int page;
+        boolean connected;
+        int cols = 5, rows = 3;
+        int pressed = -1;
+        float downX, downY;
+        long downT;
+        int flashIdx = -1;
+        boolean flashOk;
+        long flashUntil;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF r = new RectF();
+        final RectF ir = new RectF();
+        final Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        final HashMap<String, Bitmap> images = new HashMap<String, Bitmap>();
+
+        DeckView(Context c) { super(c); }
+
+        void setConfig(JSONObject c) {
+            cfg = c;
+            if (page >= pages().length()) page = 0;
+            images.clear();
+            JSONArray ps = pages();
+            for (int k = 0; k < ps.length(); k++) {
+                JSONObject pg = ps.optJSONObject(k);
+                JSONArray bs = pg == null ? null : pg.optJSONArray("buttons");
+                if (bs == null) continue;
+                for (int i = 0; i < bs.length(); i++) {
+                    JSONObject b = bs.optJSONObject(i);
+                    if (b == null) continue;
+                    putImage(k + ":" + i, b.optString("img", ""));
+                    JSONObject tg = b.optJSONObject("toggle");
+                    if (tg != null) putImage(k + ":" + i + ":1", tg.optString("img", ""));
+                }
+            }
+            invalidate();
+        }
+
+        void putImage(String key, String img) {
+            if (img.isEmpty()) return;
+            try {
+                byte[] raw = Base64.decode(img, Base64.DEFAULT);
+                Bitmap bm = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                if (bm != null) images.put(key, bm);
+            } catch (IllegalArgumentException ignored) { }
+        }
+
+        // ---- トグル状態 (端末に保存して再起動後も保持) ----
+        int stateOf(int pg, int i) { return getSharedPreferences("toggle", MODE_PRIVATE).getInt(pg + ":" + i, 0); }
+
+        void flipState(int pg, int i) {
+            JSONObject pgo = pages().optJSONObject(pg);
+            JSONArray bs = pgo == null ? null : pgo.optJSONArray("buttons");
+            JSONObject b = bs == null ? null : bs.optJSONObject(i);
+            if (b == null || b.optJSONObject("toggle") == null) return;
+            if (b.has("sync")) return;   // PC の実際の状態に合わせるボタンは STATE で更新される
+            setState(pg, i, 1 - stateOf(pg, i));
+        }
+
+        void setState(int pg, int i, int s) {
+            if (stateOf(pg, i) == s) return;
+            getSharedPreferences("toggle", MODE_PRIVATE).edit().putInt(pg + ":" + i, s).apply();
+            invalidate();
+        }
+
+        String str(JSONObject b, JSONObject t, String key) {
+            if (t != null && t.has(key)) return t.optString(key, null);
+            return b.has(key) ? b.optString(key, null) : null;
+        }
+
+        void setConnected(boolean c) {
+            if (connected != c) { connected = c; invalidate(); }
+        }
+
+        JSONArray pages() {
+            JSONArray a = cfg == null ? null : cfg.optJSONArray("pages");
+            return a == null ? new JSONArray() : a;
+        }
+
+        JSONArray buttons() {
+            JSONObject pg = pages().optJSONObject(page);
+            JSONArray a = pg == null ? null : pg.optJSONArray("buttons");
+            return a == null ? new JSONArray() : a;
+        }
+
+        void layoutGrid() {
+            int c = cfg == null ? 5 : Math.max(1, cfg.optInt("columns", 5));
+            int rr = cfg == null ? 3 : Math.max(1, cfg.optInt("rows", 3));
+            boolean portrait = getHeight() > getWidth();
+            if ((portrait && c > rr) || (!portrait && rr > c)) { int t = c; c = rr; rr = t; }
+            cols = c;
+            rows = rr;
+        }
+
+        int cellAt(float x, float y) {
+            layoutGrid();
+            if (getWidth() == 0 || getHeight() == 0) return -1;
+            int cx = (int) (x * cols / getWidth()), cy = (int) (y * rows / getHeight());
+            if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) return -1;
+            return cy * cols + cx;
+        }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            cv.drawColor(parseColor(cfg == null ? null : cfg.optString("background", null), 0xFF0B0C10));
+            p.setTextAlign(Paint.Align.CENTER);
+
+            if (cfg == null) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF9CA3AF);
+                p.setTextSize(Math.min(getWidth(), getHeight()) * 0.05f);
+                drawLines(cv, "PC からの接続を待っています…\nPC で start.bat を実行してください",
+                        getWidth() / 2f, getHeight() / 2f);
+                return;
+            }
+
+            if (isYt()) { drawYt(cv); return; }
+
+            layoutGrid();
+            float w = getWidth() / (float) cols, h = getHeight() / (float) rows, m = Math.min(w, h);
+            float gap = m * 0.06f, rad = m * 0.14f;
+            JSONArray bs = buttons();
+            long now = SystemClock.uptimeMillis();
+
+            boolean nav = navOn();
+            for (int i = 0; i < cols * rows; i++) {
+                float x = (i % cols) * w, y = (i / cols) * h;
+                r.set(x + gap, y + gap, x + w - gap, y + h - gap);
+                if (nav && i == navIndex()) { drawNav(cv, i == pressed, m, rad); continue; }
+                JSONObject b = bs.optJSONObject(i);
+                p.setStyle(Paint.Style.FILL);
+                if (b == null) {
+                    p.setColor(0xFF16181F);
+                    cv.drawRoundRect(r, rad, rad, p);
+                    continue;
+                }
+                // トグルボタンは状態 1 のとき toggle 側の見た目 (未指定の項目は通常側を引き継ぐ)
+                JSONObject tg = b.optJSONObject("toggle");
+                JSONObject t = (tg != null && stateOf(page, i) == 1) ? tg : null;
+                int col = parseColor(str(b, t, "color"), 0xFF2B2F3A);
+                if (i == pressed) {
+                    r.inset(m * 0.03f, m * 0.03f);
+                    col = darken(col, 0.35f);
+                }
+                p.setColor(col);
+                cv.drawRoundRect(r, rad, rad, p);
+
+                if (i == flashIdx && now < flashUntil) {
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(m * 0.045f);
+                    p.setColor(flashOk ? 0xFF4ADE80 : 0xFFF87171);
+                    cv.drawRoundRect(r, rad, rad, p);
+                    p.setStyle(Paint.Style.FILL);
+                }
+
+                // 左上の小さな印: 2回タップ (2×) / 長押し (長) の動作があるボタン
+                String marks = (b.optJSONObject("double") != null ? "2× " : "") + (b.optJSONObject("hold") != null ? "長" : "");
+                if (!marks.isEmpty()) {
+                    p.setColor(0xB3FFFFFF);
+                    p.setTextAlign(Paint.Align.LEFT);
+                    p.setTextSize(m * 0.1f);
+                    cv.drawText(marks.trim(), r.left + m * 0.07f, r.top + m * 0.15f, p);
+                    p.setTextAlign(Paint.Align.CENTER);
+                }
+
+                if (tg != null) {
+                    // 右上の小さな丸: トグル状態の目印 (塗り = 状態2)
+                    float dr = m * 0.045f, dx = r.right - m * 0.11f, dy = r.top + m * 0.11f;
+                    p.setColor(0xCCFFFFFF);
+                    p.setStyle(t != null ? Paint.Style.FILL : Paint.Style.STROKE);
+                    p.setStrokeWidth(m * 0.015f);
+                    cv.drawCircle(dx, dy, dr, p);
+                    p.setStyle(Paint.Style.FILL);
+                }
+
+                p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));
+                String icon = str(b, t, "icon"), label = str(b, t, "label");
+                if (icon == null) icon = "";
+                if (label == null) label = "";
+                float cx = r.centerX();
+                Bitmap bm;
+                if (t != null) {
+                    bm = images.get(page + ":" + i + ":1");
+                    if (bm == null && !t.has("icon")) bm = images.get(page + ":" + i);
+                } else {
+                    bm = images.get(page + ":" + i);
+                }
+                if (bm != null) {
+                    float s = r.height() * (label.isEmpty() ? 0.62f : 0.50f);
+                    float cy = label.isEmpty() ? r.centerY() : r.top + r.height() * 0.40f;
+                    ir.set(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2);
+                    cv.drawBitmap(bm, null, ir, bp);
+                    if (!label.isEmpty()) {
+                        p.setTextSize(fit(label, r.width() * 0.9f, r.height() * 0.17f));
+                        drawLines(cv, label, cx, r.top + r.height() * 0.82f);
+                    }
+                } else if (!icon.isEmpty() && !label.isEmpty()) {
+                    p.setTextSize(r.height() * 0.36f);
+                    drawLines(cv, icon, cx, r.top + r.height() * 0.40f);
+                    p.setTextSize(fit(label, r.width() * 0.9f, r.height() * 0.15f));
+                    drawLines(cv, label, cx, r.top + r.height() * 0.80f);
+                } else if (!icon.isEmpty()) {
+                    p.setTextSize(r.height() * 0.45f);
+                    drawLines(cv, icon, cx, r.centerY());
+                } else {
+                    p.setTextSize(fit(label, r.width() * 0.88f, r.height() * 0.2f));
+                    drawLines(cv, label, cx, r.centerY());
+                }
+            }
+
+            if (!connected) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xCC000000);
+                float bh = m * 0.22f;
+                cv.drawRect(0, getHeight() - bh, getWidth(), getHeight(), p);
+                p.setColor(0xFFF87171);
+                p.setTextSize(bh * 0.45f);
+                drawLines(cv, "PC 未接続 — 再接続中…", getWidth() / 2f, getHeight() - bh / 2f);
+            }
+
+            if (now < flashUntil) postInvalidateDelayed(flashUntil - now);
+        }
+
+        // 左下はページ切替セル (ページが 2 つ以上 & "nav": false でない時)
+        boolean navOn() { return cfg != null && cfg.optBoolean("nav", true) && pages().length() > 1; }
+
+        int navIndex() { return (rows - 1) * cols; }
+
+        void drawNav(Canvas cv, boolean down, float m, float rad) {
+            if (down) r.inset(m * 0.03f, m * 0.03f);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(down ? 0xFF0F172A : 0xFF1E293B);
+            cv.drawRoundRect(r, rad, rad, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(m * 0.02f);
+            p.setColor(0xFF475569);
+            cv.drawRoundRect(r, rad, rad, p);
+            p.setStyle(Paint.Style.FILL);
+
+            JSONArray ps = pages();
+            int n = ps.length();
+            JSONObject pg = ps.optJSONObject(page);
+            String name = pg == null ? "" : pg.optString("name", "");
+            float cx = r.centerX();
+            p.setColor(Color.WHITE);
+            p.setTextSize(fit(name, r.width() * 0.86f, r.height() * 0.19f));
+            drawLines(cv, name, cx, r.top + r.height() * 0.30f);
+
+            float cy = r.top + r.height() * 0.58f;
+            if (n <= 8) {
+                float dr = m * 0.032f, step = Math.min(m * 0.1f, r.width() * 0.8f / n);
+                float x0 = cx - step * (n - 1) / 2f;
+                for (int k = 0; k < n; k++) {
+                    p.setColor(k == page ? Color.WHITE : 0xFF64748B);
+                    cv.drawCircle(x0 + k * step, cy, k == page ? dr * 1.25f : dr, p);
+                }
+            } else {
+                p.setColor(Color.WHITE);
+                p.setTextSize(r.height() * 0.15f);
+                drawLines(cv, (page + 1) + " / " + n, cx, cy);
+            }
+            String hint = autoActive ? "⚡ アプリで自動切替" : "◀ 長押し   タップ ▶";
+            p.setColor(autoActive ? 0xFF67E8F9 : 0xFF94A3B8);
+            p.setTextSize(fit(hint, r.width() * 0.9f, r.height() * 0.11f));
+            drawLines(cv, hint, cx, r.top + r.height() * 0.82f);
+        }
+
+        // ================= YouTube リモコンページ ("type": "youtube") =================
+        JSONObject yt;            // PC の拡張機能から届いた再生状態 (null = YouTube なし)
+        long ytAt;                // 受信時刻 (再生位置を滑らかに進めるため)
+        int candOff;              // 候補の表示開始位置
+        final ArrayList<Hit> hits = new ArrayList<Hit>();
+        int pressedHit = -1;
+        final LinkedHashMap<String, Bitmap> thumbs = new LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+            protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) { return size() > 150; }
+        };
+
+        boolean isYt() {
+            JSONObject pg = pages().optJSONObject(page);
+            return pg != null && "youtube".equals(pg.optString("type"));
+        }
+
+        void setYt(String json) {
+            try {
+                JSONObject o = new JSONObject(json);
+                yt = o.length() == 0 ? null : o;
+            } catch (JSONException e) { yt = null; }
+            ytAt = SystemClock.uptimeMillis();
+            if (isYt()) invalidate();
+        }
+
+        void putThumb(String id, String b64) {
+            try {
+                byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = 1;
+                Bitmap bm = BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
+                if (bm != null) thumbs.put(id, bm);
+            } catch (IllegalArgumentException ignored) { }
+            if (isYt()) invalidate();
+        }
+
+        // 日本語でも折り返せるよう 1 文字単位で詰める。最終行は … で省略
+        ArrayList<String> wrap(String s, float maxW, int maxLines) {
+            ArrayList<String> out = new ArrayList<String>();
+            int start = 0, n = s.length();
+            while (start < n && out.size() < maxLines) {
+                int cnt = Math.max(1, p.breakText(s, start, n, true, maxW, null));
+                if (out.size() == maxLines - 1 && start + cnt < n) {
+                    String tail = s.substring(start);
+                    int c2 = p.breakText(tail, true, maxW - p.measureText("…"), null);
+                    out.add(tail.substring(0, Math.max(0, c2)) + "…");
+                    return out;
+                }
+                out.add(s.substring(start, start + cnt));
+                start += cnt;
+            }
+            return out;
+        }
+
+        void drawLeft(Canvas cv, ArrayList<String> lines, float x, float top) {
+            float lh = p.getTextSize() * 1.2f;
+            for (int k = 0; k < lines.size(); k++) cv.drawText(lines.get(k), x, top - p.ascent() + k * lh, p);
+        }
+
+        void drawThumb(Canvas cv, String id, RectF dst) {
+            Bitmap bm = id == null ? null : thumbs.get(id);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF0F1115);
+            cv.drawRect(dst, p);
+            if (bm != null) cv.drawBitmap(bm, null, dst, bp);
+        }
+
+        void addHit(RectF rr, String cmd) { hits.add(new Hit(new RectF(rr), cmd)); }
+
+        void drawYt(Canvas cv) {
+            hits.clear();
+            float W = getWidth(), H = getHeight(), pad = Math.min(W, H) * 0.014f;
+            long now = SystemClock.uptimeMillis();
+            boolean has = yt != null;
+            boolean paused = !has || yt.optBoolean("paused", true);
+
+            // ---- 下段: 操作ボタン (左下はページ切替) ----
+            float ch = H * 0.22f, cy0 = H - ch, cw = W / 8f, m = Math.min(cw, ch), rad = m * 0.14f;
+            String[] cmds = { "NAV", "prev", "seek -10", "toggle", "seek 10", "next", "vol -10", "vol 10" };
+            String[] icons = { "", "⏮", "⏪", paused ? "▶" : "❚❚", "⏩", "⏭", "🔉", "🔊" };
+            String[] labels = { "", "前へ", "-10秒", paused ? "再生" : "一時停止", "+10秒", "次へ", "音量 −", "音量 ＋" };
+            for (int k = 0; k < 8; k++) {
+                r.set(k * cw + pad, cy0 + pad, (k + 1) * cw - pad, H - pad);
+                boolean down = pressedHit == hits.size();
+                addHit(r, cmds[k]);
+                if (k == 0) { drawNav(cv, down, m, rad); continue; }
+                if (down) r.inset(m * 0.03f, m * 0.03f);
+                int col = k == 3 ? 0xFFDC2626 : 0xFF1F2937;
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(down ? darken(col, 0.35f) : col);
+                cv.drawRoundRect(r, rad, rad, p);
+                p.setColor(Color.WHITE);
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setTextSize(r.height() * 0.34f);
+                drawLines(cv, icons[k], r.centerX(), r.top + r.height() * 0.40f);
+                p.setTextSize(fit(labels[k], r.width() * 0.9f, r.height() * 0.15f));
+                drawLines(cv, labels[k], r.centerX(), r.top + r.height() * 0.80f);
+            }
+
+            // ---- 上段: 再生中の動画 ----
+            float th = H * 0.30f;
+            if (!has) {
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setColor(0xFF9CA3AF);
+                p.setTextSize(Math.min(W, H) * 0.04f);
+                drawLines(cv, "YouTube が見つかりません\nPC の Chrome で YouTube を開いてください\n（拡張機能「HA-006 Deck - YouTube リモコン」が必要です）", W / 2f, cy0 / 2f);
+            } else {
+                float tbh = th - 2 * pad, tbw = tbh * 16f / 9f;
+                ir.set(pad, pad, pad + tbw, pad + tbh);
+                drawThumb(cv, yt.optString("id", null), ir);
+                float x0 = ir.right + pad * 2, tw = W - x0 - pad;
+                p.setTextAlign(Paint.Align.LEFT);
+                p.setColor(Color.WHITE);
+                p.setFakeBoldText(true);
+                p.setTextSize(th * 0.15f);
+                drawLeft(cv, wrap(yt.optString("title", ""), tw, 2), x0, pad);
+                p.setFakeBoldText(false);
+                p.setColor(0xFF9CA3AF);
+                p.setTextSize(th * 0.11f);
+                String sub = yt.optString("channel", "")
+                        + "   " + (yt.optBoolean("muted") ? "🔇 ミュート" : "🔊 " + yt.optInt("vol", 0) + "%")
+                        + (yt.optBoolean("ad") ? "   ・広告再生中" : "");
+                drawLeft(cv, wrap(sub, tw, 1), x0, pad + th * 0.40f);
+                // 再生位置 (届いた値から経過時間ぶん進める)
+                double d = yt.optDouble("d", 0), t = yt.optDouble("t", 0);
+                if (!paused) t += (now - ytAt) / 1000.0;
+                if (d > 0) t = Math.min(t, d);
+                float by = th - pad - th * 0.10f, bh = th * 0.045f;
+                p.setColor(0xFF374151);
+                cv.drawRoundRect(new RectF(x0, by, W - pad, by + bh), bh / 2, bh / 2, p);
+                if (d > 0) {
+                    p.setColor(0xFFDC2626);
+                    cv.drawRoundRect(new RectF(x0, by, x0 + (float) ((W - pad - x0) * t / d), by + bh), bh / 2, bh / 2, p);
+                }
+                p.setColor(0xFFD1D5DB);
+                p.setTextSize(th * 0.11f);
+                cv.drawText((paused ? "❚❚ " : "▶ ") + fmtTime(t) + (d > 0 ? " / " + fmtTime(d) : ""), x0, by - th * 0.05f, p);
+
+                // ---- 中段: 次の候補 (3 列 × 2 行、右端の ‹ › で送る) ----
+                JSONArray cands = yt.optJSONArray("cands");
+                int total = cands == null ? 0 : cands.length(), per = 6;
+                if (candOff >= total) candOff = 0;
+                float aw = total > per ? W * 0.05f : 0, gy0 = th, gh = cy0 - th;
+                float cellW = (W - aw) / 3f, cellH = gh / 2f;
+                if (total == 0) {
+                    p.setTextAlign(Paint.Align.CENTER);
+                    p.setColor(0xFF6B7280);
+                    p.setTextSize(cellH * 0.16f);
+                    drawLines(cv, "次の候補を読み込み中…", W / 2f, gy0 + gh / 2f);
+                }
+                for (int k = 0; k < per && candOff + k < total; k++) {
+                    JSONObject c = cands.optJSONObject(candOff + k);
+                    if (c == null) continue;
+                    float cx0 = (k % 3) * cellW, cy = gy0 + (k / 3) * cellH;
+                    r.set(cx0 + pad, cy + pad, cx0 + cellW - pad, cy + cellH - pad);
+                    boolean down = pressedHit == hits.size();
+                    addHit(r, "open " + c.optString("id"));
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(down ? 0xFF2A3140 : 0xFF161A22);
+                    cv.drawRoundRect(r, m * 0.08f, m * 0.08f, p);
+                    // サムネイルはカード幅の 45% までにして、タイトルの幅を確保
+                    float iw = Math.min((r.height() - 2 * pad) * 16f / 9f, r.width() * 0.45f), ih = iw * 9f / 16f;
+                    float iy = r.centerY() - ih / 2;
+                    ir.set(r.left + pad, iy, r.left + pad + iw, iy + ih);
+                    drawThumb(cv, c.optString("id"), ir);
+                    float tx = ir.right + pad * 1.5f, tww = r.right - tx - pad;
+                    p.setTextAlign(Paint.Align.LEFT);
+                    p.setColor(Color.WHITE);
+                    p.setTextSize(cellH * 0.13f);
+                    drawLeft(cv, wrap(c.optString("title", ""), tww, 3), tx, r.top + pad);
+                    p.setColor(0xFF9CA3AF);
+                    p.setTextSize(cellH * 0.105f);
+                    drawLeft(cv, wrap(c.optString("channel", ""), tww, 1), tx, r.bottom - pad - cellH * 0.14f);
+                }
+                if (aw > 0) {
+                    String[] arrows = { "‹", "›" };
+                    String[] acmd = { "CANDPREV", "CANDNEXT" };
+                    for (int k = 0; k < 2; k++) {
+                        r.set(W - aw + pad / 2, gy0 + k * cellH + pad, W - pad, gy0 + (k + 1) * cellH - pad);
+                        boolean down = pressedHit == hits.size();
+                        addHit(r, acmd[k]);
+                        p.setColor(down ? 0xFF374151 : 0xFF1F2937);
+                        cv.drawRoundRect(r, m * 0.06f, m * 0.06f, p);
+                        p.setTextAlign(Paint.Align.CENTER);
+                        p.setColor(Color.WHITE);
+                        p.setTextSize(cellH * 0.3f);
+                        drawLines(cv, arrows[k], r.centerX(), r.centerY());
+                    }
+                }
+                if (!paused) postInvalidateDelayed(500);
+            }
+            p.setTextAlign(Paint.Align.CENTER);
+
+            if (!connected) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xCC000000);
+                cv.drawRect(0, 0, W, m * 0.22f, p);
+                p.setColor(0xFFF87171);
+                p.setTextSize(m * 0.1f);
+                drawLines(cv, "PC 未接続 — 再接続中…", W / 2f, m * 0.11f);
+            }
+        }
+
+        boolean ytTouch(MotionEvent e) {
+            float x = e.getX(), y = e.getY();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = x; downY = y; downT = SystemClock.uptimeMillis();
+                    pressedHit = -1;
+                    for (int k = 0; k < hits.size(); k++) if (hits.get(k).r.contains(x, y)) { pressedHit = k; break; }
+                    if (pressedHit >= 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (pressedHit >= 0 && !hits.get(pressedHit).r.contains(x, y)) { pressedHit = -1; invalidate(); }
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    int k = pressedHit;
+                    pressedHit = -1;
+                    invalidate();
+                    float dx = x - downX, dy = y - downY;
+                    if (Math.abs(dx) > getWidth() / 6f && Math.abs(dx) > Math.abs(dy) * 1.5f) { turnPage(dx < 0 ? 1 : -1); return true; }
+                    if (k < 0 || k >= hits.size() || !hits.get(k).r.contains(x, y)) return true;
+                    String cmd = hits.get(k).cmd;
+                    if (cmd.equals("NAV")) turnPage(SystemClock.uptimeMillis() - downT > 500 ? -1 : 1);
+                    else if (cmd.equals("CANDNEXT")) { candOff += 6; invalidate(); }
+                    else if (cmd.equals("CANDPREV")) { candOff = Math.max(0, candOff - 6); invalidate(); }
+                    else if (out == null) toast("PC に接続されていません");
+                    else {
+                        send("YT " + cmd);
+                        if (cmd.equals("toggle") && yt != null) {   // 反応を待たずに表示だけ先に切り替える
+                            try { yt.put("t", yt.optDouble("t", 0) + (yt.optBoolean("paused", true) ? 0 : (SystemClock.uptimeMillis() - ytAt) / 1000.0)); yt.put("paused", !yt.optBoolean("paused", true)); ytAt = SystemClock.uptimeMillis(); } catch (JSONException ignored) { }
+                        }
+                        if (cmd.startsWith("open")) candOff = 0;
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    pressedHit = -1;
+                    invalidate();
+                    return true;
+            }
+            return true;
+        }
+
+        // ---- Smart Profiles: PC の前面アプリに合わせた自動ページ切替 ----
+        boolean autoActive;
+        int homePage;
+
+        void auto(int n) {
+            int cnt = pages().length();
+            if (n >= 0 && n < cnt) {
+                if (!autoActive) { homePage = page; autoActive = true; }
+                if (page != n) { page = n; pressed = -1; }
+            } else if (autoActive) {
+                autoActive = false;          // アプリから離れたら元いたページへ戻る
+                page = homePage < cnt ? homePage : 0;
+                pressed = -1;
+            }
+            invalidate();
+        }
+
+        void turnPage(int d) {
+            int n = pages().length();
+            if (n < 2) return;
+            autoActive = false;   // 手動で切り替えたら、その場所に留まる
+            page = ((page + d) % n + n) % n;
+            pressed = -1;
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            invalidate();
+        }
+
+        float fit(String text, float maxW, float size) {
+            p.setTextSize(size);
+            float widest = 0;
+            for (String l : text.split("\n")) widest = Math.max(widest, p.measureText(l));
+            return widest > maxW ? size * maxW / widest : size;
+        }
+
+        void drawLines(Canvas cv, String text, float cx, float cy) {
+            String[] lines = text.split("\n");
+            float lh = p.getTextSize() * 1.15f;
+            float y0 = cy - (lines.length - 1) * lh / 2f;
+            float off = -(p.descent() + p.ascent()) / 2f;
+            for (int k = 0; k < lines.length; k++) cv.drawText(lines[k], cx, y0 + k * lh + off, p);
+        }
+
+        void flash(int pg, int i, boolean ok) {
+            if (pg != page) return;
+            flashIdx = i;
+            flashOk = ok;
+            flashUntil = SystemClock.uptimeMillis() + 350;
+            invalidate();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (isYt()) return ytTouch(e);
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    downX = e.getX();
+                    downY = e.getY();
+                    downT = SystemClock.uptimeMillis();
+                    int c = cellAt(downX, downY);
+                    boolean isNav = navOn() && c == navIndex();
+                    pressed = (isNav || buttons().optJSONObject(c) != null) ? c : -1;
+                    if (pressed >= 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    // 2回タップ: 1回目を離してから 0.3 秒以内に同じボタンを押したら 2回目 (Android 標準と同じ測り方)
+                    secondTap = pendingTap >= 0 && pendingTap == c && SystemClock.uptimeMillis() - pendingAt < 300;
+                    if (secondTap) removeCallbacks(tapRun);
+                    // 長押しの動作があるボタン: 0.5 秒押し続けたら実行
+                    holdFired = false;
+                    removeCallbacks(holdRun);
+                    JSONObject hb = isNav ? null : buttons().optJSONObject(c);
+                    if (hb != null && hb.optJSONObject("hold") != null) { holdCell = c; postDelayed(holdRun, 500); }
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE:
+                    if (pressed >= 0 && cellAt(e.getX(), e.getY()) != pressed) { pressed = -1; removeCallbacks(holdRun); invalidate(); }
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    removeCallbacks(holdRun);
+                    int i = pressed;
+                    pressed = -1;
+                    invalidate();
+                    if (holdFired) return true;   // 長押しの動作をもう実行した
+                    float dx = e.getX() - downX, dy = e.getY() - downY;
+                    if (Math.abs(dx) > getWidth() / 6f && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                        turnPage(dx < 0 ? 1 : -1);   // 左へスワイプ = 次のページ
+                        return true;
+                    }
+                    if (i >= 0 && cellAt(e.getX(), e.getY()) == i) {
+                        if (navOn() && i == navIndex())
+                            turnPage(SystemClock.uptimeMillis() - downT > 500 ? -1 : 1);
+                        else
+                            tapped(i);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    removeCallbacks(holdRun);
+                    pressed = -1;
+                    invalidate();
+                    return true;
+            }
+            return true;
+        }
+
+        // ---- Key Logic: タップ / 2回タップ / 長押し ----
+        int holdCell = -1;
+        boolean holdFired;
+        final Runnable holdRun = new Runnable() {
+            public void run() {
+                if (pressed != holdCell) return;
+                holdFired = true;
+                pendingTap = -1;
+                secondTap = false;
+                pressed = -1;
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                invalidate();
+                trigger(holdCell, "hold");
+            }
+        };
+        int pendingTap = -1;      // 2回目のタップを待っているボタン
+        long pendingAt;           // 1回目を離した時刻
+        boolean secondTap;        // 今押しているのが 2回目のタップ
+        final Runnable tapRun = new Runnable() {
+            public void run() {
+                int i = pendingTap;
+                pendingTap = -1;
+                if (i >= 0) trigger(i, "tap");
+            }
+        };
+
+        void tapped(int i) {
+            JSONObject b = buttons().optJSONObject(i);
+            if (b == null) return;
+            if (b.optJSONObject("double") == null) { trigger(i, "tap"); return; }
+            // 2回タップの動作があるボタンは、少し待って 2回目が来たら 2回タップとして実行
+            if (secondTap && pendingTap == i) {
+                secondTap = false;
+                pendingTap = -1;
+                trigger(i, "double");
+                return;
+            }
+            if (pendingTap >= 0) { removeCallbacks(tapRun); tapRun.run(); }   // 別のボタンの待ちは先に確定
+            pendingTap = i;
+            pendingAt = SystemClock.uptimeMillis();
+            postDelayed(tapRun, 300);
+        }
+
+        void trigger(int i) { trigger(i, "tap"); }
+
+        void trigger(int i, String kind) {
+            JSONObject b = buttons().optJSONObject(i);
+            if (b == null) return;
+            JSONObject a = kind.equals("tap") ? b.optJSONObject("action") : b.optJSONObject(kind);
+            if (a == null) return;
+            if (a != null && "page".equals(a.optString("type"))) {
+                JSONArray ps = pages();
+                Object target = a.opt("page");
+                int np = -1;
+                if (target instanceof Number) np = ((Number) target).intValue();
+                else {
+                    String name = String.valueOf(target);
+                    for (int k = 0; k < ps.length(); k++) {
+                        JSONObject pg = ps.optJSONObject(k);
+                        if (pg != null && name.equals(pg.optString("name"))) np = k;
+                    }
+                }
+                if (np >= 0 && np < ps.length()) { page = np; autoActive = false; invalidate(); }
+                else flash(page, i, false);
+                return;
+            }
+            if (out == null) { flash(page, i, false); return; }
+            send("PRESS " + page + " " + i + " " + stateOf(page, i) + " " + kind);
+        }
+    }
+}

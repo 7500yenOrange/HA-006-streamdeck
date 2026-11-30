@@ -1,0 +1,10 @@
+# ビルドで作られるもの (build.bat で作り直せる)
+deck/StreamDeck.apk
+deck/StreamDeck.apk.idsig
+deck/build/
+
+# 実行時のログ
+deck/server.log
+
+# アプリの署名鍵 (秘密の鍵なので履歴に入れない。控えは %LOCALAPPDATA%\HA006Deck\debug.keystore)
+deck/app/debug.keystore

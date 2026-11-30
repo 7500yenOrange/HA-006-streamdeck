@@ -1,0 +1,249 @@
+﻿# Android Stream Deck - server.ps1 / editor.ps1 共通処理 (キー入力・アイコン取得・アプリ解決)
+
+if (-not ('DeckIcon' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static class DeckInput {
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Explicit)] struct U { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int cb);
+
+    const uint EXT = 1, KEYUP = 2, UNICODE = 4;
+
+    static readonly Dictionary<string, ushort> Map = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase) {
+        {"ctrl",0x11},{"control",0x11},{"shift",0x10},{"alt",0x12},{"win",0x5B},
+        {"enter",0x0D},{"return",0x0D},{"esc",0x1B},{"escape",0x1B},{"tab",0x09},{"space",0x20},
+        {"backspace",0x08},{"delete",0x2E},{"del",0x2E},{"insert",0x2D},{"ins",0x2D},
+        {"home",0x24},{"end",0x23},{"pageup",0x21},{"pgup",0x21},{"pagedown",0x22},{"pgdn",0x22},
+        {"left",0x25},{"up",0x26},{"right",0x27},{"down",0x28},
+        {"printscreen",0x2C},{"prtsc",0x2C},{"capslock",0x14},
+        {"plus",0xBB},{"minus",0xBD},{"comma",0xBC},{"period",0xBE},
+        {"volume_mute",0xAD},{"volume_down",0xAE},{"volume_up",0xAF},
+        {"media_next",0xB0},{"media_prev",0xB1},{"media_stop",0xB2},{"media_play_pause",0xB3}
+    };
+    static readonly HashSet<ushort> Extended = new HashSet<ushort> {
+        0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2C,0x2D,0x2E,0x5B
+    };
+
+    static INPUT Key(ushort vk, bool up) {
+        var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk;
+        i.u.ki.dwFlags = (up ? KEYUP : 0) | (Extended.Contains(vk) ? EXT : 0);
+        return i;
+    }
+
+    static ushort Vk(string name) {
+        ushort v;
+        if (Map.TryGetValue(name, out v)) return v;
+        if (name.Length == 1) {
+            char c = char.ToUpperInvariant(name[0]);
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return (ushort)c;
+        }
+        int n;
+        if (name.Length >= 2 && (name[0] == 'f' || name[0] == 'F') && int.TryParse(name.Substring(1), out n) && n >= 1 && n <= 24)
+            return (ushort)(0x6F + n);
+        throw new ArgumentException("unknown key: " + name);
+    }
+
+    // "ctrl+shift+m"、スペース区切りで連続入力 ("ctrl+c ctrl+v")
+    public static void Keys(string spec) {
+        foreach (var combo in spec.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
+            var vks = new List<ushort>();
+            foreach (var n in combo.Split('+')) vks.Add(Vk(n.Trim()));
+            var seq = new List<INPUT>();
+            foreach (var v in vks) seq.Add(Key(v, false));
+            for (int k = vks.Count - 1; k >= 0; k--) seq.Add(Key(vks[k], true));
+            Send(seq);
+            Thread.Sleep(30);
+        }
+    }
+
+    public static void Text(string s) {
+        var seq = new List<INPUT>();
+        foreach (char c in s) {
+            if (c == '\r') continue;
+            if (c == '\n') { seq.Add(Key(0x0D, false)); seq.Add(Key(0x0D, true)); continue; }
+            for (int up = 0; up < 2; up++) {
+                var i = new INPUT(); i.type = 1; i.u.ki.wScan = c;
+                i.u.ki.dwFlags = UNICODE | (up == 1 ? KEYUP : 0);
+                seq.Add(i);
+            }
+        }
+        Send(seq);
+    }
+
+    static void Send(List<INPUT> seq) {
+        var a = seq.ToArray();
+        uint r = SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
+        if (r != a.Length) throw new InvalidOperationException("SendInput failed (" + Marshal.GetLastWin32Error() + ")");
+    }
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint GetWindowPid(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder sb, int n);
+
+    // 前面ウィンドウの情報 (Smart Profiles 用)
+    public static IntPtr Foreground() { return GetForegroundWindow(); }
+    public static uint ProcessOf(IntPtr h) { uint pid; GetWindowPid(h, out pid); return pid; }
+    public static string Title(IntPtr h) { var sb = new System.Text.StringBuilder(512); GetWindowText(h, sb, sb.Capacity); return sb.ToString(); }
+
+    // 指定ウィンドウを前面に出す (最小化なら元に戻す)。成功したら true
+    public static bool Focus(IntPtr h) {
+        if (IsIconic(h)) ShowWindow(h, 9 /* SW_RESTORE */);
+        if (GetForegroundWindow() == h) return true;
+        // 「最後の入力を受けたプロセス」扱いになるよう、無害なマウス移動 (0,0) を送る
+        var m = new INPUT(); m.type = 0; m.u.mi.dwFlags = 0x0001;
+        Send(new List<INPUT> { m });
+        uint fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), me = GetCurrentThreadId();
+        bool attached = fg != 0 && fg != me && AttachThreadInput(me, fg, true);
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if (attached) AttachThreadInput(me, fg, false);
+        for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) Thread.Sleep(25);
+        return GetForegroundWindow() == h;
+    }
+}
+
+// 既定のスピーカー / マイクのミュート状態を読み書き (Core Audio)
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr p); int UnregisterControlChangeNotify(IntPtr p); int GetChannelCount(out uint n);
+    int SetMasterVolumeLevel(float f, IntPtr g); int SetMasterVolumeLevelScalar(float f, IntPtr g);
+    int GetMasterVolumeLevel(out float f); int GetMasterVolumeLevelScalar(out float f);
+    int SetChannelVolumeLevel(uint c, float f, IntPtr g); int SetChannelVolumeLevelScalar(uint c, float f, IntPtr g);
+    int GetChannelVolumeLevel(uint c, out float f); int GetChannelVolumeLevelScalar(uint c, out float f);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, IntPtr eventContext);
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int EnumAudioEndpoints(int flow, int mask, out IntPtr devs); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice d); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
+
+public static class DeckAudio {
+    // device: "speaker" (再生) / "mic" (録音)
+    static IAudioEndpointVolume Endpoint(string device) {
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        IMMDevice d;
+        int hr = en.GetDefaultAudioEndpoint(device == "mic" ? 1 : 0, 1 /* eMultimedia */, out d);
+        if (hr != 0 || d == null) throw new InvalidOperationException(device == "mic" ? "既定のマイクがありません" : "既定のスピーカーがありません");
+        var iid = typeof(IAudioEndpointVolume).GUID;
+        object o;
+        Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out o));
+        return (IAudioEndpointVolume)o;
+    }
+    public static bool GetMute(string device) { bool m; Marshal.ThrowExceptionForHR(Endpoint(device).GetMute(out m)); return m; }
+    public static void SetMute(string device, bool mute) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMute(mute, IntPtr.Zero)); }
+}
+
+// Windows のシェルからアプリ/ファイルのアイコンを PNG で取り出す
+public static class DeckIcon {
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItemImageFactory { [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr phbm); }
+    [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx; public int cy; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+
+    public static byte[] Png(string parsingName, int size) {
+        IShellItemImageFactory f;
+        SHCreateItemFromParsingName(parsingName, IntPtr.Zero, typeof(IShellItemImageFactory).GUID, out f);
+        SIZE s; s.cx = size; s.cy = size;
+        IntPtr h;
+        int hr = f.GetImage(s, 0x4 /* SIIGBF_ICONONLY */, out h);
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+        try {
+            using (var src = System.Drawing.Image.FromHbitmap(h)) {
+                var rect = new System.Drawing.Rectangle(0, 0, src.Width, src.Height);
+                var d = src.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, src.PixelFormat);
+                try {
+                    using (var wrap = new System.Drawing.Bitmap(d.Width, d.Height, d.Stride, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, d.Scan0))
+                    using (var outBmp = new System.Drawing.Bitmap(d.Width, d.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                        using (var g = System.Drawing.Graphics.FromImage(outBmp)) g.DrawImage(wrap, 0, 0, d.Width, d.Height);
+                        using (var ms = new System.IO.MemoryStream()) {
+                            outBmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                            return ms.ToArray();
+                        }
+                    }
+                } finally { src.UnlockBits(d); }
+            }
+        } finally { DeleteObject(h); }
+    }
+}
+'@ -ReferencedAssemblies System.Drawing
+}
+
+$script:StartApps = $null
+$script:IconCache = @{}
+
+function Resolve-App([string]$name) {
+    if (-not $script:StartApps) { $script:StartApps = @(Get-StartApps) }
+    $hit = $script:StartApps | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+    if (-not $hit) { $hit = $script:StartApps | Where-Object { $_.Name -like "*$name*" } | Select-Object -First 1 }
+    if ($hit) { return $hit.AppID }
+    return $null
+}
+
+# ボタンのアイコン元: appIcon > action.app の name > action.run の path (絵文字 icon が無い時)
+function Get-ButtonIconName($btn) {
+    $act = $btn.action
+    if ($btn.appIcon) { return [string]$btn.appIcon }
+    if ($act -and $act.type -eq 'app') { return [string]$act.name }
+    if ($act -and $act.type -eq 'run' -and -not $btn.icon) { return [string]$act.path }
+    return $null
+}
+
+# アプリ名 / exe 名 / ファイルパス → シェルの解析名
+function Resolve-IconSource([string]$n) {
+    if (-not $n) { return $null }
+    if ($n -match '[\\/]' -and (Test-Path -LiteralPath $n)) { return (Resolve-Path -LiteralPath $n).Path }
+    if ($n -match '\.(exe|com|msc|cpl)$') {
+        $cmd = Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { return $cmd.Source }
+    }
+    $id = Resolve-App $n
+    if ($id) { return "shell:AppsFolder\$id" }
+    return $null
+}
+
+# server.ps1 (端末とのやり取り) と editor.ps1 (HTTP / YouTube 拡張) で共有するデータ
+function New-DeckShared {
+    [hashtable]::Synchronized(@{
+            YtCmds   = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'  # 端末 → YouTube の操作
+            Thumbs   = [hashtable]::Synchronized(@{})   # 動画 ID → サムネイル (base64 JPEG)
+            YtJson   = $null                            # 最新の再生状態 (JSON)
+            YtIds    = @()
+            YtVer    = 0
+            YtTab    = $null
+            YtSeen   = [DateTime]::MinValue
+            YtPaused = $true
+        })
+}
+
+function Get-IconPng([string]$name) {
+    if (-not $script:IconCache.ContainsKey($name)) {
+        $png = $null
+        $src = Resolve-IconSource $name
+        if ($src) {
+            try { $png = [DeckIcon]::Png($src, 128) }
+            catch { Write-Warning "アイコン取得に失敗: $name ($($_.Exception.Message))" }
+        } else { Write-Warning "アイコンが見つかりません: $name" }
+        $script:IconCache[$name] = $png
+    }
+    $script:IconCache[$name]
+}
+

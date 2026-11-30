@@ -1,0 +1,422 @@
+{
+  "orientation": "landscape",
+  "columns": 8,
+  "rows": 5,
+  "background": "#0b0c10",
+  "pages": [
+    {
+      "name": "main",
+      "buttons": [
+        {
+          "label": "前の曲",
+          "icon": "⏮",
+          "color": "#1e3a8a",
+          "action": {
+            "type": "keys",
+            "keys": "media_prev"
+          }
+        },
+        {
+          "label": "再生/停止",
+          "icon": "▶",
+          "color": "#2563eb",
+          "action": {
+            "type": "keys",
+            "keys": "media_play_pause"
+          }
+        },
+        {
+          "label": "次の曲",
+          "icon": "⏭",
+          "color": "#1e3a8a",
+          "action": {
+            "type": "keys",
+            "keys": "media_next"
+          }
+        },
+        {
+          "label": "音量 −",
+          "icon": "🔉",
+          "color": "#065f46",
+          "action": {
+            "type": "keys",
+            "keys": "volume_down"
+          }
+        },
+        {
+          "label": "音量 ＋",
+          "icon": "🔊",
+          "color": "#059669",
+          "action": {
+            "type": "keys",
+            "keys": "volume_up"
+          }
+        },
+        {
+          "label": "ミュート",
+          "icon": "🔊",
+          "color": "#374151",
+          "action": {
+            "type": "mute",
+            "device": "speaker"
+          },
+          "toggle": {
+            "label": "ミュート中",
+            "icon": "🔇",
+            "color": "#b91c1c"
+          }
+        },
+        {
+          "label": "スクショ",
+          "appIcon": "Snipping Tool",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "keys",
+            "keys": "win+shift+s"
+          }
+        },
+        {
+          "label": "ロック",
+          "icon": "🔒",
+          "color": "#991b1b",
+          "action": {
+            "type": "run",
+            "path": "rundll32.exe",
+            "args": "user32.dll,LockWorkStation"
+          }
+        },
+        {
+          "label": "エクスプローラー",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "エクスプローラー"
+          }
+        },
+        {
+          "label": "Edge",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Microsoft Edge"
+          }
+        },
+        {
+          "label": "Chrome",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Google Chrome Canary"
+          }
+        },
+        {
+          "label": "VS Code",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Visual Studio Code"
+          }
+        },
+        {
+          "label": "ターミナル",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "ターミナル"
+          }
+        },
+        {
+          "label": "Claude",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Claude"
+          }
+        },
+        {
+          "label": "LINE",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "LINE"
+          }
+        },
+        {
+          "label": "OBS",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "OBS Studio (64bit)"
+          }
+        },
+        {
+          "label": "Photoshop",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Adobe Photoshop 2026"
+          }
+        },
+        {
+          "label": "Illustrator",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Adobe Illustrator 2026"
+          }
+        },
+        {
+          "label": "Premiere",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Adobe Premiere Pro 2025"
+          }
+        },
+        {
+          "label": "After Effects",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Adobe After Effects 2025"
+          }
+        },
+        {
+          "label": "DaVinci",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "DaVinci Resolve"
+          }
+        },
+        {
+          "label": "Excel",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Excel"
+          }
+        },
+        {
+          "label": "Word",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Word"
+          }
+        },
+        {
+          "label": "PowerPoint",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "PowerPoint"
+          }
+        },
+        {
+          "label": "Steam",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Steam"
+          }
+        },
+        {
+          "label": "Minecraft",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "run",
+            "path": "C:\\Program Files (x86)\\Minecraft Launcher\\MinecraftLauncher.exe"
+          }
+        },
+        {
+          "label": "CurseForge",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "CurseForge"
+          }
+        },
+        {
+          "label": "VALORANT",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "VALORANT"
+          }
+        },
+        {
+          "label": "Epic",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Epic Games Launcher"
+          }
+        },
+        {
+          "label": "Zoom",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Zoom Workplace"
+          }
+        },
+        {
+          "label": "Teams",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "Microsoft Teams"
+          }
+        },
+        {
+          "label": "VOICEVOX",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "VOICEVOX"
+          }
+        },
+        null,
+        {
+          "label": "貼り付け",
+          "icon": "📄",
+          "color": "#374151",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+v"
+          }
+        },
+        {
+          "label": "デスクトップ",
+          "icon": "💻",
+          "color": "#4b5563",
+          "action": {
+            "type": "keys",
+            "keys": "win+d"
+          }
+        },
+        {
+          "label": "Alt+Tab",
+          "color": "#1e40af",
+          "action": {
+            "type": "keys",
+            "keys": "alt+tab"
+          }
+        },
+        {
+          "label": "タスクマネージャー",
+          "appIcon": "タスク マネージャー",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+shift+esc"
+          }
+        },
+        {
+          "label": "定型文",
+          "icon": "✏",
+          "color": "#be185d",
+          "action": {
+            "type": "text",
+            "text": "お疲れさまです！"
+          }
+        },
+        {
+          "label": "設定",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "設定"
+          }
+        },
+        {
+          "label": "コピー",
+          "icon": "📋",
+          "color": "#374151",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+c"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tools",
+      "buttons": [
+        {
+          "label": "電卓",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "電卓"
+          }
+        },
+        {
+          "label": "メモ帳",
+          "color": "#2b2f3a",
+          "action": {
+            "type": "app",
+            "name": "メモ帳"
+          }
+        },
+        {
+          "label": "最大化",
+          "icon": "⬆",
+          "color": "#1e40af",
+          "action": {
+            "type": "keys",
+            "keys": "win+up"
+          }
+        },
+        {
+          "label": "← 仮想DT",
+          "color": "#0f766e",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+win+left"
+          }
+        },
+        {
+          "label": "仮想DT →",
+          "color": "#0f766e",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+win+right"
+          }
+        },
+        {
+          "label": "元に戻す",
+          "icon": "↩",
+          "color": "#4b5563",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+z"
+          }
+        },
+        {
+          "label": "保存",
+          "icon": "💾",
+          "color": "#4b5563",
+          "action": {
+            "type": "keys",
+            "keys": "ctrl+s"
+          }
+        },
+        {
+          "label": "閉じる",
+          "icon": "✖",
+          "color": "#7f1d1d",
+          "action": {
+            "type": "keys",
+            "keys": "alt+f4"
+          }
+        }
+      ]
+    },
+    {
+      "name": "YouTube",
+      "type": "youtube"
+    }
+  ]
+}

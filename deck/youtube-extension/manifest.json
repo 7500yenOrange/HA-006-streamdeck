@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "HA-006 Deck - YouTube リモコン",
+  "version": "1.4",
+  "description": "Android Stream Deck (HA-006) から再生中の YouTube を操作します。localhost:8766 のサーバーとだけ通信します。",
+  "permissions": ["scripting"],
+  "host_permissions": ["http://localhost:8766/*", "https://www.youtube.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
