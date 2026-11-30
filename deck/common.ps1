@@ -247,3 +247,80 @@ function Get-IconPng([string]$name) {
     $script:IconCache[$name]
 }
 
+
+# ---------------- ボタンの動作を実行 (server.ps1 と、複数手順を裏で動かすスレッドで共用) ----------------
+# 送り先アプリ名 → プロセス名 (exe 名) の推定
+function Get-TargetProcessName([string]$t) {
+    $id = Resolve-App $t
+    if ($id -and $id -match '([^\\.]+)\.exe(\.\d+)?$') { return $Matches[1] }
+    if ($t -match '([^\\.]+)\.exe$') { return $Matches[1] }
+    return $t
+}
+
+function Find-TargetWindow([string]$t) {
+    $pn = Get-TargetProcessName $t
+    $procs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 })
+    $p = $procs | Where-Object { $_.ProcessName -eq $pn } | Select-Object -First 1
+    if (-not $p) { $p = $procs | Where-Object { $_.MainWindowTitle -like "*$t*" } | Select-Object -First 1 }
+    return $p
+}
+
+# キー/文字を送る前に対象アプリを前面へ (launch=true なら未起動時に起動して待つ)
+function Enter-TargetApp([string]$t, [bool]$launch) {
+    $p = Find-TargetWindow $t
+    if (-not $p) {
+        if (-not $launch) { throw "$t が起動していません" }
+        Invoke-DeckAction ([pscustomobject]@{ type = 'app'; name = $t })
+        for ($i = 0; $i -lt 50 -and -not $p; $i++) { Start-Sleep -Milliseconds 300; $p = Find-TargetWindow $t }
+        if (-not $p) { throw "$t のウィンドウが見つかりません" }
+        Start-Sleep -Milliseconds 800
+    }
+    if (-not [DeckInput]::Focus($p.MainWindowHandle)) { throw "$t を前面にできませんでした" }
+    Start-Sleep -Milliseconds 120
+}
+
+function Invoke-DeckAction($a) {
+    if ($null -eq $a) { throw 'action がありません' }
+    if ($a.target -and $a.type -in 'keys', 'text') { Enter-TargetApp ([string]$a.target) ([bool]$a.launch) }
+    switch ([string]$a.type) {
+        'keys' { [DeckInput]::Keys([string]$a.keys) }
+        'text' { [DeckInput]::Text([string]$a.text) }
+        'run' {
+            if ($a.args) { Start-Process -FilePath $a.path -ArgumentList $a.args }
+            else { Start-Process -FilePath $a.path }
+        }
+        'url' { Start-Process ([string]$a.url) }
+        'mute' {
+            # device: speaker / mic、mode: toggle (既定) / on / off
+            $dev = if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }
+            $want = switch ([string]$a.mode) { 'on' { $true } 'off' { $false } default { -not [DeckAudio]::GetMute($dev) } }
+            [DeckAudio]::SetMute($dev, $want)
+        }
+        'app' {
+            $id = Resolve-App ([string]$a.name)
+            if (-not $id) { throw "アプリが見つかりません: $($a.name)" }
+            Start-Process explorer.exe "shell:AppsFolder\$id"
+        }
+        'powershell' {
+            $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string]$a.command))
+            Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
+        }
+        'wait' {
+            # 複数の手順の途中で待つ (最大 60 秒)
+            Start-Sleep -Milliseconds ([Math]::Min(60000, [Math]::Max(0, [int]$a.ms)))
+        }
+        'multi' {
+            $n = 0
+            foreach ($x in @($a.actions)) {
+                $n++
+                if ($null -eq $x) { continue }
+                if ($x.type -eq 'multi') { throw "手順 ${n}: 複数の手順の中に、さらに複数の手順は入れられません" }
+                try { Invoke-DeckAction $x }
+                catch { throw "手順 ${n} ($($x.type)): $($_.Exception.Message)" }
+                if ($a.delay) { Start-Sleep -Milliseconds ([int]$a.delay) }   # 手順の間の共通の間隔 (任意)
+            }
+        }
+        default { throw "未対応の action type: $($a.type)" }
+    }
+}
+

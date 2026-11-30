@@ -73,73 +73,43 @@ function Get-SyncState([string]$src) {
     try { if ([DeckAudio]::GetMute($src)) { return 1 } else { return 0 } } catch { return -1 }
 }
 
-# 送り先アプリ名 → プロセス名 (exe 名) の推定
-function Get-TargetProcessName([string]$t) {
-    $id = Resolve-App $t
-    if ($id -and $id -match '([^\\.]+)\.exe(\.\d+)?$') { return $Matches[1] }
-    if ($t -match '([^\\.]+)\.exe$') { return $Matches[1] }
-    return $t
-}
-
-function Find-TargetWindow([string]$t) {
-    $pn = Get-TargetProcessName $t
-    $procs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 })
-    $p = $procs | Where-Object { $_.ProcessName -eq $pn } | Select-Object -First 1
-    if (-not $p) { $p = $procs | Where-Object { $_.MainWindowTitle -like "*$t*" } | Select-Object -First 1 }
-    return $p
-}
-
-# キー/文字を送る前に対象アプリを前面へ (launch=true なら未起動時に起動して待つ)
-function Enter-TargetApp([string]$t, [bool]$launch) {
-    $p = Find-TargetWindow $t
-    if (-not $p) {
-        if (-not $launch) { throw "$t が起動していません" }
-        Invoke-DeckAction ([pscustomobject]@{ type = 'app'; name = $t })
-        for ($i = 0; $i -lt 50 -and -not $p; $i++) { Start-Sleep -Milliseconds 300; $p = Find-TargetWindow $t }
-        if (-not $p) { throw "$t のウィンドウが見つかりません" }
-        Start-Sleep -Milliseconds 800
-    }
-    if (-not [DeckInput]::Focus($p.MainWindowHandle)) { throw "$t を前面にできませんでした" }
-    Start-Sleep -Milliseconds 120
-}
-
-function Invoke-DeckAction($a) {
-    if ($null -eq $a) { throw 'action がありません' }
-    if ($a.target -and $a.type -in 'keys', 'text') { Enter-TargetApp ([string]$a.target) ([bool]$a.launch) }
-    switch ([string]$a.type) {
-        'keys' { [DeckInput]::Keys([string]$a.keys) }
-        'text' { [DeckInput]::Text([string]$a.text) }
-        'run' {
-            if ($a.args) { Start-Process -FilePath $a.path -ArgumentList $a.args }
-            else { Start-Process -FilePath $a.path }
-        }
-        'url' { Start-Process ([string]$a.url) }
-        'mute' {
-            # device: speaker / mic、mode: toggle (既定) / on / off
-            $dev = if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }
-            $want = switch ([string]$a.mode) { 'on' { $true } 'off' { $false } default { -not [DeckAudio]::GetMute($dev) } }
-            [DeckAudio]::SetMute($dev, $want)
-        }
-        'app' {
-            $id = Resolve-App ([string]$a.name)
-            if (-not $id) { throw "アプリが見つかりません: $($a.name)" }
-            Start-Process explorer.exe "shell:AppsFolder\$id"
-        }
-        'powershell' {
-            $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string]$a.command))
-            Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
-        }
-        'multi' {
-            foreach ($x in @($a.actions)) {
-                Invoke-DeckAction $x
-                if ($a.delay) { Start-Sleep -Milliseconds ([int]$a.delay) }
-            }
-        }
-        default { throw "未対応の action type: $($a.type)" }
-    }
-}
-
 function Send-Line($writer, [string]$s) { $writer.WriteLine($s) }
+
+# ---- 複数の手順を別スレッドで実行 (「待つ」の間も端末の操作や応答が止まらないように) ----
+$script:Jobs = New-Object System.Collections.ArrayList
+
+function Start-DeckJob($act, [string]$label) {
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = 'STA'
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript('param($common, $a) . $common; Invoke-DeckAction $a').AddArgument((Join-Path $Here 'common.ps1')).AddArgument($act)
+    [void]$script:Jobs.Add([pscustomobject]@{ PS = $ps; RS = $rs; Handle = $ps.BeginInvoke(); Label = $label })
+}
+
+# 終わった手順を片付け、失敗していたら端末に知らせる
+function Receive-DeckJobs($writer) {
+    foreach ($j in @($script:Jobs)) {
+        if (-not $j.Handle.IsCompleted) { continue }
+        $msg = $null
+        try {
+            [void]$j.PS.EndInvoke($j.Handle)
+            if ($j.PS.Streams.Error.Count) { $msg = [string]$j.PS.Streams.Error[0] }
+        } catch {
+            $e = $_.Exception
+            while ($e.InnerException) { $e = $e.InnerException }
+            $msg = $e.Message
+        }
+        if ($msg) {
+            $msg = $msg -replace '[\r\n]+', ' '
+            Write-Warning "[$($j.Label)] $msg"
+            if ($writer) { try { Send-Line $writer "MSG $($j.Label): $msg" } catch { } }
+        }
+        $j.PS.Dispose(); $j.RS.Dispose()
+        $script:Jobs.Remove($j)
+    }
+}
 
 function Invoke-DeckLine([string]$line, $writer) {
     $parts = $line.Split(' ')
@@ -189,7 +159,8 @@ function Invoke-DeckLine([string]$line, $writer) {
                     if ($btn.toggle.label) { $lbl = $btn.toggle.label }
                 }
                 Write-Host "[押下] $lbl"
-                Invoke-DeckAction $act
+                if ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
+                else { Invoke-DeckAction $act }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
                 if ($btn.sync -or $act.type -eq 'mute') { Start-Sleep -Milliseconds 80; Send-SyncStates $writer }   # 押した直後に実際の状態を反映
             } catch {
@@ -332,6 +303,7 @@ function Connect-DeckClient($client) {
             Send-YtState $writer
             Update-YtAuto $writer
             Send-SyncStates $writer
+            Receive-DeckJobs $writer
         }
         if ((Get-Date) -ge $nextSmart) {
             $nextSmart = (Get-Date).AddMilliseconds(300)

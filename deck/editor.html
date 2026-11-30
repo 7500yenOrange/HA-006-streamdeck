@@ -82,6 +82,17 @@
   .keyhelp code { background: var(--bg); padding: 0 4px; border-radius: 4px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
   .warn { color: #d97706; font-size: 12.5px; margin-top: 8px; }
+  .steps { display: flex; flex-direction: column; gap: 6px; }
+  .step { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 5px; background: var(--bg); }
+  .step input:not([type=checkbox]), .step textarea, .step select { width: 100%; }
+  .step .row input:not([type=checkbox]) { flex: 1; }
+  .step .row select { flex: 1; }
+  .step-h { display: flex; align-items: center; gap: 6px; }
+  .step-h select { width: auto !important; flex: 1; }
+  .step-n { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  button.mini { font: inherit; font-size: 12px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.mini:disabled { opacity: .35; cursor: default; }
+  button.mini.danger { color: var(--danger); }
 </style>
 </head>
 <body>
@@ -154,7 +165,76 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数 (JSON)" };
+const TYPES = { keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+// 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
+const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", powershell: "PowerShell" };
+const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, powershell: { command: "" } };
+
+function stepFields(s, i) {
+  const inp = (k, ph, extra = "") => `<input data-s="${i}" data-k="${k}" value="${esc(s[k])}" placeholder="${ph}" ${extra}>`;
+  const opt = (v, cur, label) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`;
+  switch (s.type) {
+    case "keys": return inp("keys", "例: ctrl+shift+n") +
+      inp("target", "送り先アプリ（任意）", `list="al-step"`) +
+      `<label class="row" style="font-size:12px"><input type="checkbox" data-s="${i}" data-k="launch" ${s.launch ? "checked" : ""}> 起動していなければ起動</label>`;
+    case "text": return `<textarea data-s="${i}" data-k="text" rows="2" placeholder="入力する文字">${esc(s.text)}</textarea>` + inp("target", "送り先アプリ（任意）", `list="al-step"`);
+    case "wait": return `<div class="row"><input type="number" min="0" max="60" step="0.1" data-s="${i}" data-k="sec" value="${(s.ms ?? 1000) / 1000}" style="width:90px"> 秒待つ</div>`;
+    case "app": return inp("name", "アプリ名（スタートメニューの名前）", `list="al-step"`);
+    case "run": return `<div class="row">${inp("path", "exe / .lnk / ファイルのパス")}<button class="btn" type="button" data-browse="${i}">参照…</button></div>` + inp("args", "引数（任意）");
+    case "url": return inp("url", "https://…");
+    case "mute": return `<div class="row"><select data-s="${i}" data-k="device">${opt("speaker", s.device || "speaker", "スピーカー")}${opt("mic", s.device, "マイク")}</select>
+      <select data-s="${i}" data-k="mode">${opt("toggle", s.mode || "toggle", "切り替え")}${opt("on", s.mode, "ミュートする")}${opt("off", s.mode, "解除する")}</select></div>`;
+    case "powershell": return `<textarea data-s="${i}" data-k="command" rows="2" placeholder="PowerShell のコマンド">${esc(s.command)}</textarea>`;
+  }
+  return `<div class="warn">この手順（${esc(s.type)}）は使えません。種類を選び直してください。</div>`;
+}
+
+function stepsHtml(a) {
+  const steps = a.actions || (a.actions = []);
+  return `<div class="steps">` + steps.map((s, i) => `<div class="step">
+      <div class="step-h"><span class="step-n">${i + 1}</span>
+        <select data-s="${i}" data-k="type">${Object.entries(STEP_TYPES).map(([k, v]) => `<option value="${k}" ${s && k === s.type ? "selected" : ""}>${v}</option>`).join("")}</select>
+        <span class="spacer"></span>
+        <button type="button" class="mini" data-mv="${i}:-1" title="上へ" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" class="mini" data-mv="${i}:1" title="下へ" ${i === steps.length - 1 ? "disabled" : ""}>↓</button>
+        <button type="button" class="mini danger" data-rm-step="${i}" title="この手順を削除">✕</button></div>
+      ${stepFields(s || { type: "keys" }, i)}</div>`).join("") + `</div>
+    <div class="row" style="margin:6px 0 4px"><button class="btn" type="button" id="addStep">＋ 手順を追加</button><button class="btn" type="button" id="addWait">＋ 待つ</button></div>
+    <datalist id="al-step">${apps.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
+    <div class="keyhelp">上から順に実行します。例: アプリ起動 → 3 秒待つ → キー入力。待っている間も端末の他のボタンは使えます。途中で失敗するとそこで止まり、端末に知らせます。</div>`;
+}
+
+function bindSteps(box, a) {
+  const steps = a.actions;
+  const redraw = () => { markDirty(); renderGrid(); renderInspector(); };
+  box.querySelectorAll("[data-s][data-k]").forEach(el => el.oninput = el.onchange = e => {
+    const i = +el.dataset.s, k = el.dataset.k;
+    if (k === "type") {
+      if (e.type !== "change") return;
+      steps[i] = { type: el.value, ...JSON.parse(JSON.stringify(STEP_DEFAULT[el.value] || {})) };
+      redraw(); return;
+    }
+    const s = steps[i];
+    if (k === "sec") s.ms = Math.round(Math.max(0, Math.min(60, +el.value || 0)) * 1000);
+    else if (el.type === "checkbox") { if (el.checked) s[k] = true; else delete s[k]; }
+    else if (el.value === "" && ["target", "args"].includes(k)) delete s[k];
+    else s[k] = el.value;
+    markDirty(); renderGrid();
+  });
+  box.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
+    const [i, d] = b.dataset.mv.split(":").map(Number), j = i + d;
+    if (j < 0 || j >= steps.length) return;
+    [steps[i], steps[j]] = [steps[j], steps[i]]; redraw();
+  });
+  box.querySelectorAll("[data-rm-step]").forEach(b => b.onclick = () => { steps.splice(+b.dataset.rmStep, 1); redraw(); });
+  box.querySelectorAll("[data-browse]").forEach(b => b.onclick = async () => {
+    const p = await pickPath(); if (!p) return;
+    steps[+b.dataset.browse].path = p; redraw();
+  });
+  const add = $("addStep"), wait = $("addWait");
+  if (add) add.onclick = () => { steps.push({ type: "keys", keys: "" }); redraw(); };
+  if (wait) wait.onclick = () => { steps.push({ type: "wait", ms: 1000 }); redraw(); };
+}
 
 let cfg = null, pageIdx = 0, sel = null, dirty = false, apps = [], palMode = "apps";
 const $ = id => document.getElementById(id);
@@ -473,7 +553,7 @@ function actionHtml(a) {
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
     case "page": act = field("移動先ページ", `<select data-a="page">${cfg.pages.map(p => `<option ${p.name === a.page ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`); break;
-    case "multi": act = field("actions (JSON 配列)", `<textarea id="multi" rows="6">${esc(JSON.stringify(a.actions || [], null, 1))}</textarea>`) + field("間隔 ms", `<input data-a="delay" type="number" value="${esc(a.delay ?? 100)}">`); break;
+    case "multi": act = `<div class="field"><label>手順</label>${stepsHtml(a)}</div>`; break;
   }
   if (a.type === "keys" || a.type === "text") {
     act += field("送り先アプリ（任意）", `<input data-a="target" list="al-target" value="${esc(a.target)}" placeholder="空欄 = 今前面のウィンドウへ">${appOptions("al-target")}`) +
@@ -501,8 +581,7 @@ function bindAction(box, a, setNew, face) {
     if (face && (!face.label || face.label === "新しいボタン")) face.label = baseName(p);
     markDirty(); renderGrid(); renderInspector();
   };
-  const m = $("multi");
-  if (m) m.oninput = () => { try { a.actions = JSON.parse(m.value); m.style.borderColor = ""; markDirty(); } catch { m.style.borderColor = "var(--danger)"; } };
+  if (a.type === "multi") bindSteps(box, a);
   const at = $("atype");
   if (at) at.onchange = e => {
     const na = { type: e.target.value }; if (na.type === "multi") na.actions = [];
