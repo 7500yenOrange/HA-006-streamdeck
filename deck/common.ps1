@@ -149,6 +149,30 @@ public static class DeckAudio {
     public static void SetMute(string device, bool mute) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMute(mute, IntPtr.Zero)); }
 }
 
+// CPU / メモリ使用率 (ライブ表示用。言語に左右されないよう Win32 API で直接読む)
+public static class DeckSys {
+    [StructLayout(LayoutKind.Sequential)] struct FILETIME { public uint lo; public uint hi; }
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out FILETIME idle, out FILETIME kernel, out FILETIME user);
+    [StructLayout(LayoutKind.Sequential)] class MEMSTAT {
+        public uint len = 64; public uint load;
+        public ulong total, avail, totalPage, availPage, totalVirt, availVirt, availExt;
+    }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MEMSTAT m);
+    static ulong prevIdle, prevTotal;
+    static ulong U(FILETIME f) { return ((ulong)f.hi << 32) | f.lo; }
+    // 前回呼んだ時からの CPU 使用率 (%)
+    public static int Cpu() {
+        FILETIME i, k, u;
+        if (!GetSystemTimes(out i, out k, out u)) return 0;
+        ulong idle = U(i), total = U(k) + U(u);   // kernel 時間には idle も含まれる
+        int r = 0;
+        if (prevTotal != 0 && total > prevTotal) r = (int)Math.Round(100.0 * (1.0 - (double)(idle - prevIdle) / (total - prevTotal)));
+        prevIdle = idle; prevTotal = total;
+        return Math.Max(0, Math.Min(100, r));
+    }
+    public static int Mem() { var m = new MEMSTAT(); return GlobalMemoryStatusEx(m) ? (int)m.load : 0; }
+}
+
 // Windows のシェルからアプリ/ファイルのアイコンを PNG で取り出す
 public static class DeckIcon {
     [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -305,6 +329,7 @@ function Invoke-DeckAction($a) {
             $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string]$a.command))
             Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
         }
+        'none' { }   # 何もしない (ライブ表示だけのボタンなど)
         'wait' {
             # 複数の手順の途中で待つ (最大 60 秒)
             Start-Sleep -Milliseconds ([Math]::Min(60000, [Math]::Max(0, [int]$a.ms)))

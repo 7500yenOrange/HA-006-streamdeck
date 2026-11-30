@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.util.Base64;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.TimeZone;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -183,6 +185,8 @@ public class MainActivity extends Activity {
                 } else if (cmd.equals("YTIMG")) {
                     int s2 = arg.indexOf(' ');
                     if (s2 > 0) deck.putThumb(arg.substring(0, s2), arg.substring(s2 + 1));
+                } else if (cmd.equals("LIVE")) {
+                    deck.setLive(arg);
                 } else if (cmd.equals("STATE")) {
                     String[] p = arg.split(" ");
                     try { deck.setState(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
@@ -355,6 +359,7 @@ public class MainActivity extends Activity {
             long now = SystemClock.uptimeMillis();
 
             boolean nav = navOn();
+            boolean hasLive = false;
             for (int i = 0; i < cols * rows; i++) {
                 float x = (i % cols) * w, y = (i / cols) * h;
                 r.set(x + gap, y + gap, x + w - gap, y + h - gap);
@@ -406,6 +411,12 @@ public class MainActivity extends Activity {
                 }
 
                 p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));
+                String liveKind = str(b, t, "live");
+                if (liveKind != null && !liveKind.isEmpty()) {
+                    drawLive(cv, liveKind, t != null && t.has("live") ? t : b, str(b, t, "label"), m);
+                    hasLive = true;
+                    continue;
+                }
                 String icon = str(b, t, "icon"), label = str(b, t, "label");
                 if (icon == null) icon = "";
                 if (label == null) label = "";
@@ -451,6 +462,8 @@ public class MainActivity extends Activity {
             }
 
             if (now < flashUntil) postInvalidateDelayed(flashUntil - now);
+            // 時計などがあるページは、次の秒の切り替わりで描き直す
+            else if (hasLive) postInvalidateDelayed(1000 - (System.currentTimeMillis() + liveOffset) % 1000 + 20);
         }
 
         // 左下はページ切替セル (ページが 2 つ以上 & "nav": false でない時)
@@ -495,6 +508,69 @@ public class MainActivity extends Activity {
             p.setColor(autoActive ? 0xFF67E8F9 : 0xFF94A3B8);
             p.setTextSize(fit(hint, r.width() * 0.9f, r.height() * 0.11f));
             drawLines(cv, hint, cx, r.top + r.height() * 0.82f);
+        }
+
+        // ================= ライブ表示 (時計 / 日付 / CPU / メモリ / 天気) =================
+        JSONObject live;                  // PC から毎秒届く値
+        long liveOffset;                  // PC の時刻 - 端末の時刻 (ms)
+        int tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
+        final String[] WEEK = { "日", "月", "火", "水", "木", "金", "土" };
+
+        void setLive(String json) {
+            try {
+                live = new JSONObject(json);
+                if (live.has("now")) liveOffset = live.optLong("now") - System.currentTimeMillis();
+                if (live.has("tz")) tzMin = live.optInt("tz");
+            } catch (JSONException ignored) { }
+            invalidate();
+        }
+
+        void drawLive(Canvas cv, String kind, JSONObject f, String label, float m) {
+            Calendar c = Calendar.getInstance(TimeZone.getTimeZone("GMT"));
+            c.setTimeInMillis(System.currentTimeMillis() + liveOffset + tzMin * 60000L);
+            int mon = c.get(Calendar.MONTH) + 1, day = c.get(Calendar.DAY_OF_MONTH);
+            String wd = WEEK[c.get(Calendar.DAY_OF_WEEK) - 1];
+            String main = "--", sub = label == null ? "" : label;
+            float frac = -1;
+            if (kind.equals("clock")) {
+                main = String.format("%d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));
+                if (sub.isEmpty()) sub = mon + "/" + day + " (" + wd + ")";
+            } else if (kind.equals("date")) {
+                main = mon + "/" + day;
+                if (sub.isEmpty()) sub = wd + "曜日";
+            } else if (kind.equals("cpu") || kind.equals("mem")) {
+                if (live != null && live.has(kind)) { int v = live.optInt(kind); main = v + "%"; frac = v / 100f; }
+                if (sub.isEmpty()) sub = kind.equals("cpu") ? "CPU" : "メモリ";
+            } else if (kind.equals("weather")) {
+                JSONObject w = live == null ? null : live.optJSONObject("w");
+                JSONObject x = w == null ? null : w.optJSONObject(f.optString("liveKey"));
+                String place = f.optString("liveName", "");
+                if (x != null) {
+                    main = x.optString("icon", "") + " " + (x.isNull("t") ? "--" : x.optInt("t") + "°");
+                    if (sub.isEmpty()) sub = place + " " + x.optString("text", "");
+                } else {
+                    main = "…";
+                    if (sub.isEmpty()) sub = place;
+                }
+            }
+            float cx = r.centerX();
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setFakeBoldText(true);
+            p.setTextSize(fit(main, r.width() * 0.88f, r.height() * 0.34f));
+            drawLines(cv, main, cx, r.top + r.height() * 0.42f);
+            p.setFakeBoldText(false);
+            int tc = p.getColor();
+            p.setColor((tc & 0x00FFFFFF) | 0xCC000000);
+            p.setTextSize(fit(sub, r.width() * 0.9f, r.height() * 0.15f));
+            drawLines(cv, sub, cx, r.top + r.height() * (frac >= 0 ? 0.70f : 0.78f));
+            if (frac >= 0) {
+                // 使用率のバー (60% 未満 緑 / 85% 未満 黄 / それ以上 赤)
+                float bx0 = r.left + m * 0.12f, bx1 = r.right - m * 0.12f, by = r.bottom - m * 0.13f, bh = m * 0.045f;
+                p.setColor(0x55FFFFFF);
+                cv.drawRoundRect(new RectF(bx0, by, bx1, by + bh), bh / 2, bh / 2, p);
+                p.setColor(frac < 0.6f ? 0xFF4ADE80 : frac < 0.85f ? 0xFFFBBF24 : 0xFFF87171);
+                cv.drawRoundRect(new RectF(bx0, by, bx0 + (bx1 - bx0) * Math.max(0.02f, frac), by + bh), bh / 2, bh / 2, p);
+            }
         }
 
         // ================= YouTube リモコンページ ("type": "youtube") =================
@@ -894,8 +970,8 @@ public class MainActivity extends Activity {
             JSONObject b = buttons().optJSONObject(i);
             if (b == null) return;
             JSONObject a = kind.equals("tap") ? b.optJSONObject("action") : b.optJSONObject(kind);
-            if (a == null) return;
-            if (a != null && "page".equals(a.optString("type"))) {
+            if (a == null || "none".equals(a.optString("type"))) return;   // 何もしない
+            if ("page".equals(a.optString("type"))) {
                 JSONArray ps = pages();
                 Object target = a.opt("page");
                 int np = -1;

@@ -411,6 +411,58 @@
             "type": "keys",
             "keys": "alt+f4"
           }
+        },
+        {
+          "label": "",
+          "icon": "🕒",
+          "live": "clock",
+          "color": "#111827",
+          "action": {
+            "type": "none"
+          }
+        },
+        {
+          "label": "",
+          "icon": "📅",
+          "live": "date",
+          "color": "#111827",
+          "action": {
+            "type": "none"
+          }
+        },
+        {
+          "label": "",
+          "icon": "📈",
+          "live": "cpu",
+          "color": "#1f2937",
+          "action": {
+            "type": "app",
+            "name": "タスク マネージャー"
+          }
+        },
+        {
+          "label": "",
+          "icon": "📊",
+          "live": "mem",
+          "color": "#1f2937",
+          "action": {
+            "type": "app",
+            "name": "タスク マネージャー"
+          }
+        },
+        {
+          "label": "",
+          "icon": "⛅",
+          "live": "weather",
+          "liveLoc": {
+            "name": "大阪",
+            "lat": 34.69,
+            "lon": 135.5
+          },
+          "color": "#0c4a6e",
+          "action": {
+            "type": "none"
+          }
         }
       ]
     },

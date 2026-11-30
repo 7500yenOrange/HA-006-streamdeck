@@ -26,12 +26,27 @@ function Read-DeckConfig {
     $obj = $raw | ConvertFrom-Json
     $script:StartApps = $null
     $sync = New-Object System.Collections.ArrayList
+    $live = $false
+    $wlocs = @{}
     $pi = 0
     foreach ($pg in @($obj.pages)) {
         $bi = -1
         foreach ($btn in @($pg.buttons)) {
             $bi++
             if ($null -eq $btn) { continue }
+            # ライブ表示 (時計/CPU/メモリ/天気)。天気は場所ごとにキーを付けて端末と対応させる
+            foreach ($face in @($btn, $btn.toggle)) {
+                if ($null -eq $face -or -not $face.live) { continue }
+                $live = $true
+                if ($face.live -eq 'weather') {
+                    $loc = $btn.liveLoc
+                    if (-not $loc) { $loc = [pscustomobject]@{ name = '東京'; lat = 35.68; lon = 139.69 } }
+                    $key = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.##},{1:0.##}', [double]$loc.lat, [double]$loc.lon)
+                    $face | Add-Member -NotePropertyName liveKey -NotePropertyValue $key -Force
+                    $face | Add-Member -NotePropertyName liveName -NotePropertyValue ([string]$loc.name) -Force
+                    $wlocs[$key] = $loc
+                }
+            }
             # 実際の PC の状態と表示を合わせるトグル (状態2 = ミュート中)
             $src = Get-SyncSource $btn
             if ($src) {
@@ -53,8 +68,59 @@ function Read-DeckConfig {
         Line  = ($obj | ConvertTo-Json -Depth 20 -Compress)
         Obj   = $obj
         Sync  = $sync.ToArray()
+        Live  = $live
+        WeatherLocs = $wlocs
         Stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
     }
+}
+
+# ---------------- ライブ表示 ----------------
+$script:Weather = @{}   # "緯度,経度" → @{ t; icon; text; at }
+
+# Open-Meteo の天気コード → [絵文字, 文字] (Android 6 で出る絵文字だけ使う)
+function Get-WeatherIcon([int]$c) {
+    if ($c -eq 0) { return '☀', '晴れ' }
+    if ($c -le 2) { return '⛅', '晴れ時々曇り' }
+    if ($c -eq 3) { return '☁', '曇り' }
+    if ($c -in 45, 48) { return '☁', '霧' }
+    if ($c -ge 95) { return '⚡', '雷雨' }
+    if ($c -in 71, 73, 75, 77, 85, 86) { return '❄', '雪' }
+    return '☔', '雨'
+}
+
+# 15 分ごとに天気を取り直す (取れなかった時は 2 分後に再挑戦)
+function Update-Weather {
+    foreach ($key in @($script:Cfg.WeatherLocs.Keys)) {
+        $w = $script:Weather[$key]
+        if ($w -and ((Get-Date) - $w.at).TotalMinutes -lt 15) { continue }
+        $loc = $script:Cfg.WeatherLocs[$key]
+        $lat, $lon = $key.Split(',')
+        try {
+            $r = Invoke-RestMethod "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code&timezone=auto" -TimeoutSec 6
+            $ic = Get-WeatherIcon ([int]$r.current.weather_code)
+            $script:Weather[$key] = @{ t = [int][Math]::Round([double]$r.current.temperature_2m); icon = $ic[0]; text = $ic[1]; at = Get-Date }
+        } catch {
+            Write-Warning "天気を取得できません ($($loc.name)): $($_.Exception.Message)"
+            if (-not $w) { $w = @{ t = $null; icon = '？'; text = '取得失敗' } }
+            $w.at = (Get-Date).AddMinutes(-13)
+            $script:Weather[$key] = $w
+        }
+    }
+}
+
+# 毎秒: PC の時刻 (端末の時計合わせ)・CPU・メモリ・天気を端末へ
+function Send-Live($writer) {
+    if (-not $script:Cfg.Live) { return }
+    $w = @{}
+    foreach ($k in @($script:Weather.Keys)) { $x = $script:Weather[$k]; $w[$k] = @{ t = $x.t; icon = $x.icon; text = $x.text } }
+    $o = @{
+        now = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
+        tz  = [int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now).TotalMinutes
+        cpu = [DeckSys]::Cpu()
+        mem = [DeckSys]::Mem()
+        w   = $w
+    }
+    Send-Line $writer ("LIVE " + (ConvertTo-Json -InputObject $o -Depth 4 -Compress))
 }
 
 # トグルボタンの表示を PC の実際の状態に合わせる元: "speaker" / "mic" / なし
@@ -297,7 +363,14 @@ function Connect-DeckClient($client) {
     $script:YtWasAlive = $Shared.YtJson -and (([DateTime]::UtcNow - $Shared.YtSeen).TotalSeconds -lt 6)
     $script:YtStoppedSince = $null
     $nextSync = Get-Date
+    $nextLive = Get-Date
+    $nextWeather = Get-Date
     while ($true) {
+        if ((Get-Date) -ge $nextLive) {
+            $nextLive = (Get-Date).AddSeconds(1)
+            if ($script:Cfg.Live -and (Get-Date) -ge $nextWeather) { $nextWeather = (Get-Date).AddSeconds(30); Update-Weather }
+            Send-Live $writer
+        }
         if ((Get-Date) -ge $nextSync) {
             $nextSync = (Get-Date).AddMilliseconds(400)
             Send-YtState $writer
@@ -323,6 +396,7 @@ function Connect-DeckClient($client) {
                 Update-SmartRules
                 $sentAuto = -2
                 $script:SentState = @{}
+                $nextWeather = Get-Date   # 天気の場所が増えていたらすぐ取る
                 Send-Line $writer ("CONFIG " + $script:Cfg.Line)
                 Write-Host '[設定] deck.json を再読み込みしました' -ForegroundColor Cyan
             } catch {

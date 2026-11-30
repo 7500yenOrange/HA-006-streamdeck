@@ -57,6 +57,9 @@
   .cell .lbl { font-size: 14cqh; text-align: center; white-space: pre-line; line-height: 1.1; padding: 0 4%; max-width: 100%; overflow: hidden; pointer-events: none; }
   .cell.only .lbl { font-size: 18cqh; }
   .cell.sel { border-color: #facc15; }
+  .cell .live-main { font-size: 28cqh; font-weight: 700; line-height: 1; pointer-events: none; white-space: nowrap; }
+  .cell .live-bar { position: absolute; left: 12%; right: 12%; bottom: 9%; height: 4cqh; border-radius: 9px; background: rgba(255,255,255,.3); overflow: hidden; }
+  .cell .live-bar span { display: block; height: 100%; background: #4ade80; }
   .cell .klg { position: absolute; top: 4%; left: 8%; font-size: 11cqh; opacity: .75; pointer-events: none; }
   .cell .tgl { position: absolute; top: 4%; right: 8%; font-size: 13cqh; opacity: .85; pointer-events: none; }
   .cell.over { outline: 3px dashed #facc15; outline-offset: -3px; }
@@ -161,11 +164,16 @@ const PRESETS = [
   { label: "定型文", icon: "✏", color: "#be185d", action: { type: "text", text: "お疲れさまです！" } },
   { label: "Webサイト", icon: "🌐", color: "#0e7490", action: { type: "url", url: "https://www.google.com" } },
   { label: "ショートカット", icon: "⌨", color: "#2b2f3a", action: { type: "keys", keys: "ctrl+shift+m" } },
+  { label: "", icon: "🕒", live: "clock", color: "#111827", action: { type: "none" } },
+  { label: "", icon: "📅", live: "date", color: "#111827", action: { type: "none" } },
+  { label: "", icon: "📈", live: "cpu", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
+  { label: "", icon: "📊", live: "mem", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
+  { label: "", icon: "⛅", live: "weather", liveLoc: { name: "東京", lat: 35.68, lon: 139.69 }, color: "#0c4a6e", action: { type: "none" } },
   { label: "アプリへ\nショートカット", appIcon: "Adobe Photoshop 2026", color: "#2b2f3a", action: { type: "keys", keys: "ctrl+n", target: "Adobe Photoshop 2026", launch: true } },
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
 const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", powershell: "PowerShell" };
 const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, powershell: { command: "" } };
@@ -253,6 +261,49 @@ function iconName(b) {
   return null;
 }
 // 状態ごとの見た目 (端末と同じ規則: 状態2で未指定の項目は状態1を引き継ぐ)
+// ---- ライブ表示 ----
+const LIVE_KINDS = { clock: "時計", date: "日付", cpu: "CPU 使用率", mem: "メモリ使用率", weather: "天気" };
+const CITIES = [["東京", 35.68, 139.69], ["横浜", 35.44, 139.64], ["大阪", 34.69, 135.5], ["名古屋", 35.18, 136.91], ["札幌", 43.06, 141.35],
+  ["仙台", 38.27, 140.87], ["新潟", 37.92, 139.04], ["金沢", 36.56, 136.66], ["京都", 35.01, 135.77], ["広島", 34.39, 132.46],
+  ["高松", 34.34, 134.05], ["福岡", 33.59, 130.4], ["鹿児島", 31.6, 130.56], ["那覇", 26.21, 127.68]];
+function liveSample(kind, b) {
+  const d = new Date(), wd = "日月火水木金土"[d.getDay()];
+  switch (kind) {
+    case "clock": return { main: `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`, sub: `${d.getMonth() + 1}/${d.getDate()} (${wd})` };
+    case "date": return { main: `${d.getMonth() + 1}/${d.getDate()}`, sub: `${wd}曜日` };
+    case "cpu": return { main: "23%", sub: "CPU", bar: 23 };
+    case "mem": return { main: "61%", sub: "メモリ", bar: 61 };
+    case "weather": return { main: "☀ 18°", sub: `${(b.liveLoc && b.liveLoc.name) || "東京"} 晴れ` };
+  }
+  return { main: "--", sub: "" };
+}
+function weatherLocHtml(b) {
+  const loc = b.liveLoc || { name: "東京", lat: 35.68, lon: 139.69 };
+  const cur = loc.custom ? null : CITIES.find(c => c[0] === loc.name);
+  return field("天気の場所", `<select id="wcity">${CITIES.map(c => `<option ${cur && cur[0] === c[0] ? "selected" : ""}>${c[0]}</option>`).join("")}<option value="" ${cur ? "" : "selected"}>その他（緯度・経度で指定）</option></select>`) +
+    (cur ? "" : `<div class="row" style="margin:-4px 0 10px">
+      <input id="wname" placeholder="表示名" value="${esc(loc.name)}" style="width:34%">
+      <input id="wlat" type="number" step="0.01" placeholder="緯度" value="${esc(loc.lat)}" style="width:30%">
+      <input id="wlon" type="number" step="0.01" placeholder="経度" value="${esc(loc.lon)}" style="width:30%"></div>`) +
+    `<div class="keyhelp" style="margin:-4px 0 10px">天気は Open-Meteo（無料・登録不要）から 15 分ごとに取得します。</div>`;
+}
+function bindWeatherLoc(b) {
+  const sel = $("wcity"); if (!sel) return;
+  sel.onchange = () => {
+    const c = CITIES.find(x => x[0] === sel.value);
+    b.liveLoc = c ? { name: c[0], lat: c[1], lon: c[2] } : { ...(b.liveLoc || { name: "東京", lat: 35.68, lon: 139.69 }), custom: true };
+    markDirty(); renderGrid(); renderInspector();
+  };
+  for (const id of ["wname", "wlat", "wlon"]) {
+    const el = $(id); if (!el) continue;
+    el.oninput = () => {
+      const lat = parseFloat($("wlat").value), lon = parseFloat($("wlon").value);
+      b.liveLoc = { name: $("wname").value.trim() || "場所", lat: isFinite(lat) ? lat : 35.68, lon: isFinite(lon) ? lon : 139.69, custom: true };
+      markDirty(); renderGrid();
+    };
+  }
+}
+
 function faceOf(b, st) {
   const t = st === 1 && b.toggle ? b.toggle : null;
   const pick = k => t && t[k] != null ? t[k] : b[k];
@@ -261,7 +312,7 @@ function faceOf(b, st) {
     const own = t.appIcon || (t.action && t.action.type === "app" && t.action.name) || (t.action && t.action.type === "run" && !t.icon && t.action.path) || null;
     iconN = own || (t.icon ? null : iconN);
   }
-  return { label: pick("label"), icon: pick("icon"), color: pick("color"), textColor: pick("textColor"), iconName: iconN };
+  return { label: pick("label"), icon: pick("icon"), color: pick("color"), textColor: pick("textColor"), iconName: iconN, live: pick("live") };
 }
 function setBtn(arr, i, b) {
   while (arr.length <= i) arr.push(null);
@@ -378,10 +429,17 @@ function renderGrid() {
       let h = b.toggle ? `<div class="tgl" title="トグル">${sel === i && editState === 1 ? "●" : "○"}</div>` : "";
       const marks = (b.double ? "2× " : "") + (b.hold ? "長" : "");
       if (marks) h += `<div class="klg" title="2回タップ / 長押しの動作あり">${marks.trim()}</div>`;
-      if (n) h += `<img src="${iconUrl(n)}" onerror="this.remove()">`;
-      else if (f.icon) h += `<div class="emoji">${esc(f.icon)}</div>`;
-      if (f.label) h += `<div class="lbl">${esc(f.label)}</div>`;
-      if (!n && !f.icon) c.classList.add("only");
+      if (f.live) {
+        // ライブ表示の見本 (端末では実際の値)
+        const s = liveSample(f.live, b);
+        h += `<div class="live-main">${esc(s.main)}</div><div class="lbl">${esc(f.label || s.sub)}</div>`;
+        if (s.bar) h += `<div class="live-bar"><span style="width:${s.bar}%"></span></div>`;
+      } else {
+        if (n) h += `<img src="${iconUrl(n)}" onerror="this.remove()">`;
+        else if (f.icon) h += `<div class="emoji">${esc(f.icon)}</div>`;
+        if (f.label) h += `<div class="lbl">${esc(f.label)}</div>`;
+        if (!n && !f.icon) c.classList.add("only");
+      }
       c.innerHTML = h;
       c.ondragstart = e => e.dataTransfer.setData("text/plain", JSON.stringify({ from: i, page: pageIdx }));
     }
@@ -493,7 +551,9 @@ function renderPalette() {
   box.innerHTML = "";
   const list = palMode === "apps"
     ? apps.filter(a => !q || a.name.toLowerCase().includes(q)).map(a => ({ make: appButton(a), img: a.name, name: a.name }))
-    : PRESETS.filter(p => !q || p.label.toLowerCase().includes(q) || (p.action.keys || "").includes(q)).map(p => ({ make: p, em: p.icon || "⌨", name: p.label }));
+    : PRESETS.map(p => ({ p, name: (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : "")).replace(/\n/g, " ") }))
+        .filter(({ p, name }) => !q || name.toLowerCase().includes(q) || (p.action.keys || "").includes(q))
+        .map(({ p, name }) => ({ make: p, em: p.icon || "⌨", name }));
   for (const it of list.slice(0, 400)) {
     const el = document.createElement("div");
     el.className = "item"; el.draggable = true;
@@ -531,6 +591,7 @@ const hex = (v, d) => /^#[0-9a-f]{6}$/i.test(v || "") ? v : d;
 function faceHtml(o, base) {
   const ph = k => base && base[k] ? ` placeholder="${esc(base[k])}（状態1と同じ）"` : "";
   return field("ラベル（改行可）", `<textarea data-f="label" rows="2"${ph("label")}>${esc(o.label)}</textarea>`) +
+    field("ライブ表示（アイコンの代わりに値を出し続ける）", `<select data-f="live"><option value="">なし</option>${Object.entries(LIVE_KINDS).map(([k, v]) => `<option value="${k}" ${o.live === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
     field("絵文字アイコン", `<input data-f="icon" value="${esc(o.icon)}"${base ? ph("icon") : ` placeholder="例: 🔊"`}>`) +
     field("Windows アイコン（アプリ名 / exe パス）", `<input data-f="appIcon" list="al-icon" value="${esc(o.appIcon)}" placeholder="${base ? "空欄なら状態1と同じ" : "空欄なら起動アプリのアイコン"}">${appOptions("al-icon")}`) +
     `<div class="field"><label>色</label><div class="row">
@@ -647,6 +708,7 @@ function renderInspector() {
     ${tg ? `<div class="ptabs"><button class="tab ${editState === 0 ? "on" : ""}" data-st="0">状態1（最初）</button><button class="tab ${editState === 1 ? "on" : ""}" data-st="1">状態2（押した後）</button></div>
       <div class="keyhelp" style="margin-bottom:10px">${syncNote(b) || "状態1で押す → 状態1の動作を実行して状態2の見た目へ。状態2で押す → 状態2の動作を実行して状態1へ戻ります。"}</div>` : ""}
     ${faceHtml(face, second ? b : null)}
+    ${(face.live || b.live) === "weather" ? weatherLocHtml(b) : ""}
     ${second ? `<label class="row" style="margin-bottom:10px"><input type="checkbox" id="sameAct" ${sameAction ? "checked" : ""}> 状態1と同じ動作（ミュートなど、同じキーで ON/OFF するもの）</label>` : ""}
     ${sameAction ? "" : actionHtml(a)}
     ${footer}`;
@@ -655,7 +717,9 @@ function renderInspector() {
     const k = el.dataset.f, v = el.value;
     if (v === "" && (second || k !== "label")) delete face[k]; else face[k] = v;
     markDirty(); renderGrid();
+    if (k === "live") renderInspector();   // 天気の場所の欄を出し入れ
   });
+  bindWeatherLoc(b);
   if (!sameAction) bindAction(box, a, na => { if (second) tg.action = na; else b.action = na; }, face);
   $("isToggle").onchange = e => {
     if (e.target.checked) { b.toggle = { label: (b.label || "") + " OFF" }; editState = 1; }
