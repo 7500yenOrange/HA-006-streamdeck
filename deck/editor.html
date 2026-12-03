@@ -1109,7 +1109,38 @@ function bindAction(box, a, setNew, face) {
   };
 }
 
+// ---- ボタンのコピー / 切り取り / 貼り付け (ページ・フォルダ・プロファイルをまたいで使える) ----
+// コピーした内容はこのブラウザに保存 (エディタを開き直しても残る)
+let clipMem = null;
+function clipGet() {
+  if (clipMem) return clipMem;
+  try { const s = localStorage.getItem("deckClipboard"); if (s) clipMem = JSON.parse(s); } catch { }
+  return clipMem;
+}
+function clipSet(b) {
+  clipMem = JSON.parse(JSON.stringify(b));
+  try { localStorage.setItem("deckClipboard", JSON.stringify(clipMem)); } catch { }
+}
+function flashStatus(msg) { $("status").textContent = msg; setTimeout(() => { $("status").textContent = dirty ? "未保存の変更あり" : "保存済み"; }, 1800); }
+function copyButton(cut) {
+  const b = sel != null ? btns()[sel] : null;
+  if (!b) return;
+  clipSet(b);
+  if (cut) { setBtn(btns(), sel, null); markDirty(); renderGrid(); renderInspector(); }
+  flashStatus(`${cut ? "切り取り" : "コピー"}しました: ${(b.label || "ボタン").replace(/\n/g, " ")}`);
+}
+function pasteButton() {
+  const c = clipGet(); if (!c) return;
+  // 選んだマスが空いていればそこ、ボタンがあれば次の空きマス (上書きはしない)
+  let target = sel != null && !btns()[sel] && !reserved(sel) ? sel : freeSlots(sel ?? 0)[0];
+  if (target == null) { alert("このページ（フォルダ）に空きマスがありません"); return; }
+  setBtn(btns(), target, JSON.parse(JSON.stringify(c)));
+  sel = target; markDirty(); renderGrid(); renderInspector();
+  flashStatus("貼り付けました");
+}
+
 function bindCommon(box, b) {
+  if ($("copyBtn")) $("copyBtn").onclick = () => copyButton(false);
   box.querySelectorAll("[data-kind]").forEach(t => t.onclick = () => { editKind = t.dataset.kind; renderInspector(); });
   $("del").onclick = () => { setBtn(btns(), sel, null); markDirty(); renderGrid(); renderInspector(); };
   $("dup").onclick = () => {
@@ -1129,14 +1160,15 @@ function renderInspector() {
   const b = btns()[sel];
   if (!b) {
     box.innerHTML = `<h2>空きマス</h2><div class="hint">左の一覧からドラッグするか、選んだ状態で一覧をクリックすると配置できます。</div>
-      <div class="actions"><button class="btn" id="newBtn">空のボタンを作る</button></div>`;
+      <div class="actions"><button class="btn" id="newBtn">空のボタンを作る</button>${clipGet() ? `<button class="btn" id="pasteBtn" title="Ctrl+V">貼り付け（${esc((clipGet().label || "ボタン").replace(/\n/g, " "))}）</button>` : ""}</div>`;
     $("newBtn").onclick = () => { setBtn(btns(), sel, { label: "新しいボタン", color: "#2b2f3a", action: { type: "keys", keys: "" } }); markDirty(); renderGrid(); renderInspector(); };
+    if ($("pasteBtn")) $("pasteBtn").onclick = pasteButton;
     return;
   }
   if (!b.action) b.action = { type: "keys", keys: "" };
   const kindTabs = `<div class="ptabs">${Object.entries(KIND_NAME).map(([k, n]) =>
     `<button class="tab ${editKind === k ? "on" : ""}" data-kind="${k}">${n}${k !== "tap" && b[k] ? " ●" : ""}</button>`).join("")}</div>`;
-  const footer = `<div class="actions"><button class="btn" id="dup">複製</button><button class="btn danger" id="del">削除</button></div>`;
+  const footer = `<div class="actions"><button class="btn" id="copyBtn" title="Ctrl+C">コピー</button><button class="btn" id="dup">複製</button><button class="btn danger" id="del">削除</button></div>`;
 
   // ---- 2回タップ / 長押し: 動作だけ (見た目はタップと共通) ----
   if (editKind !== "tap") {
@@ -1234,6 +1266,9 @@ document.addEventListener("keydown", e => {
     const k = e.key.toLowerCase();
     if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); return; }
+    if (k === "c" && sel != null && btns()[sel]) { e.preventDefault(); copyButton(false); return; }
+    if (k === "x" && sel != null && btns()[sel]) { e.preventDefault(); copyButton(true); return; }
+    if (k === "v" && clipGet()) { e.preventDefault(); pasteButton(); return; }
   }
   if (!typing && e.key === "Delete" && sel != null && btns()[sel]) { setBtn(btns(), sel, null); markDirty(); renderGrid(); renderInspector(); }
 });
