@@ -158,6 +158,7 @@
       <button class="btn" id="renamePage">ページ名変更</button>
       <button class="btn danger" id="delPage">ページ削除</button>
     </div>
+    <div class="settings pageapps" id="profApps"></div>
     <div class="settings pageapps" id="pageApps"></div>
     <details class="settings pageapps dispset" id="dispBox">
       <summary>🌙 画面の明るさ・スリープ</summary>
@@ -511,6 +512,7 @@ async function load() {
   apps = await (await fetch("/api/apps")).json();
   renderPalette();
   renderPageApps();
+  renderProfApps();
 }
 
 async function save() {
@@ -544,6 +546,7 @@ function renderSettings() {
   $("ptype").value = page().type === "youtube" ? "youtube" : "";
   $("delPage").disabled = cfg.pages.length < 2;
   renderPageApps();
+  renderProfApps();
   renderDisplay();
 }
 
@@ -569,27 +572,37 @@ function saveDisplay() {
 for (const id of ["dBright", "dDimAfter", "dDimLevel", "dSleepAfter", "dNight", "dFrom", "dTo"]) $(id).onchange = saveDisplay;
 
 // Smart Profiles: このページを自動で表示するアプリ
-function renderPageApps() {
-  const pg = page(), list = pg.apps || [];
-  const box = $("pageApps");
-  box.innerHTML = `<strong style="font-size:13px">⚡ 自動表示するアプリ</strong>` +
+// 「自動表示するアプリ」の欄 (ページ用とプロファイル用で共用)。holder.apps に保存
+function renderAppsRow(box, holder, title, help, redraw) {
+  const list = holder.apps || [], id = box.id;
+  box.innerHTML = `<strong style="font-size:13px">${title}</strong>` +
     list.map((n, k) => `<span class="chip"><img src="${iconUrl(n)}" onerror="this.remove()">${esc(n)}<button data-rm="${k}" title="外す">×</button></span>`).join("") +
-    `<input id="appAdd" list="al-page" placeholder="アプリ名 / exe 名" style="min-width:180px">` +
-    `<datalist id="al-page">${apps.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>` +
-    `<button class="btn" id="appAddBtn">追加</button>` +
-    `<span class="keyhelp">PC でこのアプリが前面に来ると端末がこのページに切り替わり、離れると元のページに戻ります。</span>`;
+    `<input id="${id}-add" list="${id}-al" placeholder="アプリ名 / exe 名" style="min-width:180px">` +
+    `<datalist id="${id}-al">${apps.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>` +
+    `<button class="btn" id="${id}-btn">追加</button>` +
+    `<span class="keyhelp">${help}</span>`;
   const add = () => {
-    const v = $("appAdd").value.trim(); if (!v) return;
-    pg.apps = [...list.filter(x => x !== v), v];
-    markDirty(); renderTabs(); renderPageApps();
+    const v = $(`${id}-add`).value.trim(); if (!v) return;
+    holder.apps = [...list.filter(x => x !== v), v];
+    markDirty(); redraw();
   };
-  $("appAddBtn").onclick = add;
-  $("appAdd").onkeydown = e => { if (e.key === "Enter") add(); };
+  $(`${id}-btn`).onclick = add;
+  $(`${id}-add`).onkeydown = e => { if (e.key === "Enter") add(); };
   box.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => {
     list.splice(+b.dataset.rm, 1);
-    if (!list.length) delete pg.apps; else pg.apps = list;
-    markDirty(); renderTabs(); renderPageApps();
+    if (!list.length) delete holder.apps; else holder.apps = list;
+    markDirty(); redraw();
   });
+}
+function renderPageApps() {
+  renderAppsRow($("pageApps"), page(), "⚡ このページを自動表示するアプリ",
+    "PC でこのアプリが前面に来ると端末がこのページに切り替わり、離れると元のページに戻ります。",
+    () => { renderTabs(); renderPageApps(); });
+}
+function renderProfApps() {
+  renderAppsRow($("profApps"), cfg, `🗂 プロファイル「${esc(profile)}」を自動表示するアプリ`,
+    "PC でこのアプリが前面に来ると端末がこのプロファイルに切り替わり、離れると元のプロファイルに戻ります（手動で切り替えた時は戻しません）。",
+    () => renderProfApps());
 }
 
 function renderGrid() {

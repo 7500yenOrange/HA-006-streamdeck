@@ -290,7 +290,7 @@ function Update-SmartRules {
         $i++
     }
     $script:SmartRules = $rules.ToArray()
-    $script:LastFg = [IntPtr]::Zero
+    $script:FgDirty = $true   # 新しい設定で前面アプリを判定し直す
     # 再生が始まったら自動で開く YouTube ページ ("type": "youtube" で "auto": false でないもの)
     $script:YtAutoPage = -1
     $i = 0
@@ -324,25 +324,88 @@ function Update-YtAuto($writer) {
     $script:YtWasAlive = $alive
 }
 
-function Get-SmartPage {
-    if (-not $script:SmartRules.Count) { return -1 }
+# ---- 前面のアプリ (ページの自動表示・プロファイルの自動切替で共用) ----
+$script:FgInfo = $null   # @{ pn = プロセス名; title = ウィンドウ名 }
+
+# 前面のウィンドウが変わったら $true。タスクバー・スタートメニュー等は無視 (一瞬触っただけで戻らないように)
+function Update-Foreground {
     $h = [DeckInput]::Foreground()
-    if ($h -eq [IntPtr]::Zero -or $h -eq $script:LastFg) { return $script:SmartPage }
+    if ($h -eq [IntPtr]::Zero -or $h -eq $script:LastFg) { return $false }
     $script:LastFg = $h
-    $procId = [DeckInput]::ProcessOf($h)
     $pn = ''
-    try { $pn = (Get-Process -Id $procId -ErrorAction Stop).ProcessName.ToLower() } catch { }
+    try { $pn = (Get-Process -Id ([DeckInput]::ProcessOf($h)) -ErrorAction Stop).ProcessName.ToLower() } catch { }
     $title = [DeckInput]::Title($h)
-    # タスクバー・スタートメニュー等は無視 (一瞬触っただけでページが戻らないように)
-    if (($pn -eq 'explorer' -and -not $title) -or $pn -in 'shellexperiencehost', 'startmenuexperiencehost', 'searchhost', 'searchapp', 'lockapp') {
-        return $script:SmartPage
-    }
+    if (($pn -eq 'explorer' -and -not $title) -or $pn -in 'shellexperiencehost', 'startmenuexperiencehost', 'searchhost', 'searchapp', 'lockapp') { return $false }
+    $script:FgInfo = @{ pn = $pn; title = $title }
+    return $true
+}
+
+function New-AppRule([string]$app) {
+    $proc = (Get-TargetProcessName $app).ToLower()
+    return [pscustomobject]@{ Name = $app; Proc = $proc; ByTitle = ($proc -eq $app.ToLower()) }
+}
+
+function Test-AppRule($r) {
+    $fg = $script:FgInfo
+    if (-not $fg) { return $false }
+    return ($fg.pn -eq $r.Proc -or ($r.ByTitle -and $fg.title -and $fg.title.IndexOf($r.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0))
+}
+
+function Get-SmartPage([bool]$fgChanged) {
+    if (-not $script:SmartRules.Count) { $script:SmartPage = -1; return -1 }
+    if (-not $fgChanged -and -not $script:FgDirty) { return $script:SmartPage }
+    $script:FgDirty = $false
     $hit = -1
-    foreach ($r in $script:SmartRules) {
-        if ($pn -eq $r.Proc -or ($r.ByTitle -and $title -and $title.IndexOf($r.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0)) { $hit = $r.Page; break }
-    }
+    foreach ($r in $script:SmartRules) { if (Test-AppRule $r) { $hit = $r.Page; break } }
     $script:SmartPage = $hit
     return $hit
+}
+
+# ---- プロファイルの自動切替: 各プロファイルの "apps" のアプリが前面に来たらそのプロファイルへ、離れたら元へ ----
+$script:ProfileRules = @()
+$script:ProfileRulesSig = ''
+$script:AutoHome = $null     # 自動で切り替える前のプロファイル (自動切替中だけ)
+
+function Update-ProfileRules {
+    $files = @(Get-DeckProfiles $Here | ForEach-Object { $f = Get-DeckProfilePath $Here $_; [pscustomobject]@{ Name = $_; File = $f; Stamp = (Get-Item -LiteralPath $f -ErrorAction SilentlyContinue).LastWriteTimeUtc } })
+    $sig = ($files | ForEach-Object { "$($_.Name)|$($_.Stamp.Ticks)" }) -join ';'
+    if ($sig -eq $script:ProfileRulesSig) { return }
+    $script:ProfileRulesSig = $sig
+    $rules = New-Object System.Collections.ArrayList
+    foreach ($p in $files) {
+        try { $j = [IO.File]::ReadAllText($p.File, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { continue }
+        foreach ($app in @($j.apps)) {
+            if (-not $app) { continue }
+            $r = New-AppRule ([string]$app)
+            $r | Add-Member -NotePropertyName Profile -NotePropertyValue $p.Name
+            [void]$rules.Add($r)
+        }
+    }
+    $script:ProfileRules = $rules.ToArray()
+    $script:ProfRulesDirty = $true
+}
+
+function Update-SmartProfile([bool]$fgChanged) {
+    if (-not $fgChanged -and -not $script:ProfRulesDirty) { return }
+    $script:ProfRulesDirty = $false
+    if (-not $script:FgInfo) { return }
+    $hit = $null
+    foreach ($r in $script:ProfileRules) { if (Test-AppRule $r) { $hit = $r.Profile; break } }
+    if ($hit) {
+        if ($hit -ne $script:ProfileName) {
+            $from = $script:ProfileName
+            if (-not $script:AutoHome) { $script:AutoHome = $from }
+            Switch-DeckProfile $hit -Auto
+            Write-Host "[自動] アプリに合わせてプロファイル「$hit」へ (元: $($script:AutoHome))" -ForegroundColor Magenta
+        }
+    } elseif ($script:AutoHome) {
+        $back = $script:AutoHome
+        $script:AutoHome = $null
+        if (Test-Path -LiteralPath (Get-DeckProfilePath $Here $back)) {
+            Switch-DeckProfile $back -Auto
+            Write-Host "[自動] プロファイル「$back」に戻す" -ForegroundColor Magenta
+        }
+    }
 }
 
 # 実際の状態が変わったトグルだけ端末へ "STATE page index 0|1" を送る
@@ -377,12 +440,13 @@ function Send-YtState($writer) {
 }
 
 # ---------------- プロファイルの切り替え ----------------
-function Switch-DeckProfile([string]$name) {
+function Switch-DeckProfile([string]$name, [switch]$Auto) {
     if (-not (Test-DeckProfileName $name) -or -not (Test-Path (Get-DeckProfilePath $Here $name))) { throw "プロファイルが見つかりません: $name" }
+    if (-not $Auto) { $script:AutoHome = $null }   # 手動で切り替えたら、自動で元に戻さない
     if ($name -eq $script:ProfileName) { return }
     $script:ProfileName = $name
     $script:ConfigPath = Get-DeckProfilePath $Here $name
-    Set-ActiveProfile $Here $name
+    if (-not $Auto) { Set-ActiveProfile $Here $name }   # 自動切替は保存しない (再起動時は元のプロファイル)
     $Shared.ActiveProfile = $name
     $script:Cfg.Stamp = [DateTime]::MinValue   # 次のループで読み直して端末へ送る
     Write-Host "[プロファイル] 「$name」に切り替え" -ForegroundColor Cyan
@@ -411,6 +475,7 @@ function Connect-DeckClient($client) {
     $lastRx = Get-Date
     $sentAuto = -2
     $nextSmart = Get-Date
+    $nextProfRules = Get-Date
     $script:SentState = @{}
     $script:SentYtVer = -2
     $script:SentThumbs = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -437,7 +502,10 @@ function Connect-DeckClient($client) {
         }
         if ((Get-Date) -ge $nextSmart) {
             $nextSmart = (Get-Date).AddMilliseconds(300)
-            $sp = Get-SmartPage
+            if ((Get-Date) -ge $nextProfRules) { $nextProfRules = (Get-Date).AddSeconds(2); Update-ProfileRules }   # エディタでの変更を拾う
+            $fgChanged = Update-Foreground
+            Update-SmartProfile $fgChanged   # 先にプロファイル (切り替わったら次のループで新しい配置)
+            $sp = Get-SmartPage $fgChanged
             if ($sp -ne $sentAuto) {
                 Send-Line $writer "AUTO $sp"
                 if ($sp -ge 0) { Write-Host "[自動] ページ「$(@($script:Cfg.Obj.pages)[$sp].name)」に切替" -ForegroundColor Magenta }
