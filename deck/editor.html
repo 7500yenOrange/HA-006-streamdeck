@@ -126,6 +126,9 @@
       <button class="btn" data-pm="copy">＋ このプロファイルをコピー</button>
       <button class="btn" data-pm="rename">名前を変更</button>
       <button class="btn danger" data-pm="delete">削除</button>
+      <hr style="border:0;border-top:1px solid var(--line);margin:4px 0">
+      <button class="btn" data-pm="export">⬇ 書き出し（全プロファイル・画像・音を zip に）</button>
+      <button class="btn" data-pm="import">⬆ 読み込み…（zip から取り込む）</button>
     </div>
     <button class="btn" id="profShow">端末に表示</button>
     <span id="profNote" class="keyhelp"></span>
@@ -533,6 +536,25 @@ document.querySelectorAll("[data-pm]").forEach(b => b.onclick = async () => {
       await fixProfileRefs(from, to);   // このプロファイルへ切り替えるボタンの名前も直す
       await load();
     }
+  } else if (op === "export") {
+    if (dirty && confirm("保存していない変更があります。保存してから書き出しますか？")) await save();
+    location.href = "/api/export";   // ブラウザのダウンロードとして保存される
+  } else if (op === "import") {
+    if (!leaveOk()) return;
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = ".zip";
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      if (!confirm(`「${f.name}」を読み込みます。\n同じ名前のプロファイル・画像・音は上書きされます（読み込む前に今の状態を自動でバックアップします）。よろしいですか？`)) return;
+      try {
+        const r = await post("/api/import", f);
+        const c = r.counts || {};
+        alert(`読み込みました：プロファイル ${c.profiles || 0} / 画像 ${c.icons || 0} / 音 ${c.sounds || 0} / ショートカット ${c.shortcuts || 0}\n読み込む前の状態: deck\\${(r.backup || "").replace("/", "\\")}`);
+        dirty = false; profile = null; folderStack = [];
+        await loadProfiles(); await loadSounds(); await load();
+      } catch (e) { alert("読み込めませんでした: " + e.message); }
+    };
+    inp.click();
   } else if (op === "delete") {
     if (!confirm(`プロファイル「${profile}」を削除しますか？（元に戻すには履歴から）`)) return;
     if (await profApi("delete", { name: profile })) { profile = null; await loadProfiles(); await openProfile(activeProfile); }

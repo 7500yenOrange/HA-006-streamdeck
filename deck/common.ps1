@@ -561,6 +561,85 @@ function Invoke-DeckSound([string]$ref, $volume) {
     [DeckSound]::Play($f, $v)
 }
 
+# ---------------- 設定の書き出し・読み込み (zip) ----------------
+# 中身: deck.json、profiles\*.json、icons\*.png、sounds\*、shortcuts\* と manifest.json
+$script:BundleEntryRule = '^(deck\.json|profiles/[^/]+\.json|icons/[^/]+\.png|sounds/[^/]+\.(mp3|wav|wma|m4a)|shortcuts/[^/]+\.(lnk|url))$'
+
+function Export-DeckBundle([string]$dir) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $ms = New-Object IO.MemoryStream
+    $zip = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        $files = @(Get-Item -LiteralPath (Join-Path $dir 'deck.json'))
+        foreach ($sub in 'profiles', 'icons', 'sounds', 'shortcuts') {
+            $files += @(Get-ChildItem -LiteralPath (Join-Path $dir $sub) -File -ErrorAction SilentlyContinue)
+        }
+        $n = 0
+        foreach ($f in $files) {
+            $rel = $f.FullName.Substring($dir.TrimEnd('\').Length + 1).Replace('\', '/')
+            if ($rel -notmatch $script:BundleEntryRule) { continue }
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $rel)
+            $n++
+        }
+        $man = $zip.CreateEntry('manifest.json')
+        $w = New-Object IO.StreamWriter($man.Open(), (New-Object Text.UTF8Encoding $false))
+        $w.Write((ConvertTo-Json -InputObject ([ordered]@{ app = 'ha006-deck'; version = 1; exportedAt = (Get-Date).ToString('s'); deckDir = $dir; files = $n }) -Compress))
+        $w.Dispose()
+    } finally { $zip.Dispose() }
+    return $ms.ToArray()
+}
+
+# 安全確認をしてから取り込む。読み込む前に今の状態を backups に保存。結果の件数を返す
+function Import-DeckBundle([byte[]]$bytes, [string]$dir) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = New-Object IO.Compression.ZipArchive((New-Object IO.MemoryStream (, $bytes)), [IO.Compression.ZipArchiveMode]::Read)
+    try {
+        $manEntry = $zip.GetEntry('manifest.json')
+        if (-not $manEntry) { throw 'このデッキの書き出しファイルではありません (manifest.json がありません)' }
+        $man = (New-Object IO.StreamReader($manEntry.Open(), [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json
+        if ($man.app -ne 'ha006-deck') { throw 'このデッキの書き出しファイルではありません' }
+        # まず全部を確認 (1 つでもおかしければ何も書かない)
+        $plan = New-Object System.Collections.ArrayList
+        $total = 0
+        foreach ($e in $zip.Entries) {
+            if ($e.FullName -eq 'manifest.json' -or $e.FullName.EndsWith('/')) { continue }
+            $name = $e.FullName.Replace('\', '/')
+            if ($name -notmatch $script:BundleEntryRule -or $name -match '\.\.') { throw "受け付けないファイルが入っています: $name" }
+            if ($name -like 'profiles/*' -and -not (Test-DeckProfileName ([IO.Path]::GetFileNameWithoutExtension($name)))) { throw "プロファイル名に使えない文字があります: $name" }
+            $total += $e.Length
+            if ($total -gt 200MB) { throw '中身が大きすぎます (200MB まで)' }
+            $ms = New-Object IO.MemoryStream; $s = $e.Open(); $s.CopyTo($ms); $s.Dispose()
+            $data = $ms.ToArray()
+            if ($name -like '*.json') {
+                $text = [Text.Encoding]::UTF8.GetString($data).TrimStart([char]0xFEFF)
+                # 書き出した PC とフォルダの場所が違う時は、ショートカット等のパスを今のフォルダに直す
+                if ($man.deckDir -and $man.deckDir -ne $dir) {
+                    $text = $text.Replace(([string]$man.deckDir).Replace('\', '\\'), $dir.Replace('\', '\\'))
+                }
+                try { $null = $text | ConvertFrom-Json } catch { throw "設定ファイルが壊れています: $name" }
+                $data = (New-Object Text.UTF8Encoding $false).GetBytes($text)
+            }
+            [void]$plan.Add(@{ Name = $name; Data = $data })
+        }
+        if (-not $plan.Count) { throw '取り込むファイルがありません' }
+    } finally { $zip.Dispose() }
+
+    # 今の状態を保存してから書く
+    $bk = Join-Path $dir 'backups'
+    New-Item -ItemType Directory -Force $bk | Out-Null
+    $backup = Join-Path $bk ("before-import-{0}.zip" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    [IO.File]::WriteAllBytes($backup, (Export-DeckBundle $dir))
+    $count = @{ profiles = 0; icons = 0; sounds = 0; shortcuts = 0 }
+    foreach ($p in $plan) {
+        $dest = Join-Path $dir ($p.Name.Replace('/', '\'))
+        New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+        [IO.File]::WriteAllBytes($dest, $p.Data)
+        $kind = if ($p.Name -eq 'deck.json' -or $p.Name -like 'profiles/*') { 'profiles' } else { $p.Name.Split('/')[0] }
+        $count[$kind]++
+    }
+    return @{ counts = $count; backup = "backups/" + (Split-Path $backup -Leaf) }
+}
+
 # ---------------- プロファイル (配置セット) ----------------
 # 「メイン」= deck.json、ほかは profiles\<名前>.json。端末に表示中の名前は active-profile.txt に保存
 $script:MainProfile = 'メイン'

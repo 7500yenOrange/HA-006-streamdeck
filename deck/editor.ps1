@@ -191,6 +191,21 @@ function Invoke-EditorRequest($ctx) {
             # 確認用: 拡張機能から最後に届いた YouTube の状態
             Send-Text $ctx $(if ($Shared.YtJson) { $Shared.YtJson } else { '{}' })
         }
+        'GET /api/export' {
+            # すべてのプロファイルと画像・音・ショートカットを zip で
+            $bytes = Export-DeckBundle $Dir
+            $ctx.Response.Headers['Content-Disposition'] = 'attachment; filename="ha006-deck-{0}.zip"' -f (Get-Date -Format 'yyyyMMdd-HHmm')
+            Send-Bytes $ctx $bytes 'application/zip'
+        }
+        'POST /api/import' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            if ($req.ContentLength64 -gt 300MB) { Send-Error $ctx 'ファイルが大きすぎます'; return }
+            $ms = New-Object IO.MemoryStream
+            $req.InputStream.CopyTo($ms)
+            try { $r = Import-DeckBundle $ms.ToArray() $Dir }
+            catch { Send-Error $ctx $_.Exception.Message; return }
+            Send-Text $ctx (ConvertTo-Json -InputObject $r -Compress)
+        }
         'GET /api/sounds' { Send-Text $ctx (ConvertTo-Json -InputObject (Get-DeckSounds) -Compress) }
         'POST /api/sound' {
             # 自分の効果音を追加 (deck\sounds に保存)
