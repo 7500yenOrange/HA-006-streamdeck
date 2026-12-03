@@ -274,6 +274,7 @@ const PRESETS = [
   { label: "", icon: "📅", live: "date", color: "#111827", action: { type: "none" } },
   { label: "", icon: "📈", live: "cpu", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
   { label: "", icon: "📊", live: "mem", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
+  { label: "", icon: "🎵", live: "media", color: "#111827", action: { type: "keys", keys: "media_play_pause" }, _name: "再生中の曲" },
   { label: "", icon: "⛅", live: "weather", liveLoc: { name: "東京", lat: 35.68, lon: 139.69 }, color: "#0c4a6e", action: { type: "none" } },
   { label: "アプリへ\nショートカット", appIcon: "Adobe Photoshop 2026", color: "#2b2f3a", action: { type: "keys", keys: "ctrl+n", target: "Adobe Photoshop 2026", launch: true } },
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
@@ -465,7 +466,7 @@ function iconName(b) {
 }
 // 状態ごとの見た目 (端末と同じ規則: 状態2で未指定の項目は状態1を引き継ぐ)
 // ---- ライブ表示 ----
-const LIVE_KINDS = { clock: "時計", date: "日付", cpu: "CPU 使用率", mem: "メモリ使用率", weather: "天気" };
+const LIVE_KINDS = { clock: "時計", date: "日付", cpu: "CPU 使用率", mem: "メモリ使用率", weather: "天気", media: "再生中の曲（ジャケット・曲名）" };
 const CITIES = [["東京", 35.68, 139.69], ["横浜", 35.44, 139.64], ["大阪", 34.69, 135.5], ["名古屋", 35.18, 136.91], ["札幌", 43.06, 141.35],
   ["仙台", 38.27, 140.87], ["新潟", 37.92, 139.04], ["金沢", 36.56, 136.66], ["京都", 35.01, 135.77], ["広島", 34.39, 132.46],
   ["高松", 34.34, 134.05], ["福岡", 33.59, 130.4], ["鹿児島", 31.6, 130.56], ["那覇", 26.21, 127.68]];
@@ -477,6 +478,7 @@ function liveSample(kind, b) {
     case "cpu": return { main: "23%", sub: "CPU", bar: 23 };
     case "mem": return { main: "61%", sub: "メモリ", bar: 61 };
     case "weather": return { main: "☀ 18°", sub: `${(b.liveLoc && b.liveLoc.name) || "東京"} 晴れ` };
+    case "media": return { main: "♪", sub: "曲名 / アーティスト" };
   }
   return { main: "--", sub: "" };
 }

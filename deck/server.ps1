@@ -169,6 +169,16 @@ function Send-Live($writer) {
         mem = [DeckSys]::Mem()
         w   = $w
     }
+    # 再生中の曲 (ジャケットは変わった時だけ別に送る)
+    $mj = $Shared.MediaJson
+    if ($mj) {
+        $m = $mj | ConvertFrom-Json
+        if ($m.art -and $m.art -ne $script:SentArt -and $Shared.MediaArtId -eq $m.art -and $Shared.MediaArt) {
+            Send-Line $writer "MEDIAART $($m.art) $($Shared.MediaArt)"
+            $script:SentArt = $m.art
+        }
+        $o.media = $m
+    }
     Send-Line $writer ("LIVE " + (ConvertTo-Json -InputObject $o -Depth 4 -Compress))
 }
 
@@ -678,6 +688,7 @@ function Connect-DeckClient($client) {
     $script:SentState = @{}
     $script:SentRun = @{}
     $script:SentVol = @{}
+    $script:SentArt = $null
     $script:SentYtVer = -2
     $script:SentThumbs = New-Object 'System.Collections.Generic.HashSet[string]'
     # 接続した時点ですでに再生中なら切り替えない (サーバー再起動のたびにページが飛ばないように)
@@ -827,6 +838,14 @@ if ($edHandle.IsCompleted) {
 } else {
     Write-Host "ボタン配置エディタ: http://localhost:$EditorPort/  (edit.bat で開けます)" -ForegroundColor Cyan
 }
+
+# 再生中の曲を読むスレッド (Spotify・ブラウザ等。曲名・ジャケットを $Shared に置く)
+$mdRs = [runspacefactory]::CreateRunspace()
+$mdRs.Open()
+$mdPs = [powershell]::Create()
+$mdPs.Runspace = $mdRs
+[void]$mdPs.AddCommand((Join-Path $Here 'media.ps1')).AddParameter('Shared', $Shared)
+$null = $mdPs.BeginInvoke()
 
 Write-Host "Stream Deck サーバー起動 (127.0.0.1:$Port)。Ctrl+C で終了。" -ForegroundColor Cyan
 Write-Host "ボタンはエディタで保存すると即反映されます。"

@@ -843,6 +843,9 @@ function New-DeckShared {
             ActiveProfile = $null                        # 端末に表示するプロファイル (エディタから切り替え)
             UsageClear = $false                          # エディタの「記録を消去」
             HotkeyStatus = '[]'                          # ホットキーの登録結果 (JSON。エディタに表示)
+            MediaJson  = $null                           # 再生中の曲 (media.ps1 が更新)
+            MediaArtId = ''
+            MediaArt   = $null                           # ジャケット (base64 JPEG)
         })
 }
 

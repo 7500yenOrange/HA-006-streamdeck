@@ -208,6 +208,10 @@ public class MainActivity extends Activity {
                     String[] p = arg.split(" ");
                     try { deck.setVol(Integer.parseInt(p[0]), p.length > 4 ? p[4] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2]), "1".equals(p[3])); }
                     catch (Exception ignored) { }
+                } else if (cmd.equals("MEDIAART")) {
+                    // "MEDIAART id base64": 再生中の曲のジャケット
+                    int s2 = arg.indexOf(' ');
+                    if (s2 > 0) deck.setMediaArt(arg.substring(0, s2), arg.substring(s2 + 1));
                 } else if (cmd.equals("PAGE")) {
                     // PC のホットキー: "PAGE 番号" / "PAGE +1" / "PAGE -1" / "PAGE ." (画面を点けるだけ)
                     String s = arg.trim();
@@ -705,6 +709,7 @@ public class MainActivity extends Activity {
                 if (isTimer(b)) { drawTimer(cv, i, b, str(b, t, "label"), m, rad); continue; }
                 if (isVol(b)) { drawVol(cv, b, i, str(b, t, "label"), m, rad); continue; }
                 String liveKind = str(b, t, "live");
+                if ("media".equals(liveKind)) { drawMedia(cv, str(b, t, "label"), m, rad); hasLive = true; continue; }
                 if (liveKind != null && !liveKind.isEmpty()) {
                     drawLive(cv, liveKind, t != null && t.has("live") ? t : b, str(b, t, "label"), m);
                     hasLive = true;
@@ -937,6 +942,74 @@ public class MainActivity extends Activity {
             } catch (JSONException ignored) { }
             invalidate();
         }
+
+        // ---- 再生中の曲 ("live": "media") ----
+        Bitmap mediaArt;
+        String mediaArtId = "";
+        final android.graphics.Path clip = new android.graphics.Path();
+        final android.graphics.Rect src = new android.graphics.Rect();
+
+        void setMediaArt(String id, String b64) {
+            try {
+                byte[] d = Base64.decode(b64, Base64.DEFAULT);
+                mediaArt = BitmapFactory.decodeByteArray(d, 0, d.length);
+                mediaArtId = id;
+            } catch (Exception ignored) { }
+            invalidate();
+        }
+
+        void drawMedia(Canvas cv, String label, float m, float rad) {
+            JSONObject md = live == null ? null : live.optJSONObject("media");
+            boolean has = md != null && !md.optString("title", "").isEmpty();
+            boolean art = has && mediaArt != null && mediaArtId.equals(md.optString("art"));
+            float cx = r.centerX();
+            if (art) {
+                // ジャケットをボタンいっぱいに (中央を正方形以外でも切り抜き) + 下を暗く
+                cv.save();
+                clip.reset(); clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
+                cv.clipPath(clip);
+                int bw = mediaArt.getWidth(), bh = mediaArt.getHeight();
+                float k = Math.max(r.width() / bw, r.height() / bh);
+                int sw = (int) (r.width() / k), sh = (int) (r.height() / k);
+                src.set((bw - sw) / 2, (bh - sh) / 2, (bw - sw) / 2 + sw, (bh - sh) / 2 + sh);
+                cv.drawBitmap(mediaArt, src, r, p);
+                p.setShader(new android.graphics.LinearGradient(0, r.top + r.height() * 0.35f, 0, r.bottom, 0x00000000, 0xE6000000, android.graphics.Shader.TileMode.CLAMP));
+                cv.drawRect(r, p);
+                p.setShader(null);
+                cv.restore();
+            }
+            p.setTextAlign(Paint.Align.CENTER);
+            if (!has) {
+                p.setColor(0xFF9CA3AF);
+                p.setTextSize(r.height() * 0.32f);
+                drawLines(cv, "♪", cx, r.top + r.height() * 0.45f);
+                p.setTextSize(fit("再生なし", r.width() * 0.9f, r.height() * 0.14f));
+                drawLines(cv, label != null && !label.isEmpty() ? label : "再生なし", cx, r.top + r.height() * 0.78f);
+                return;
+            }
+            String title = md.optString("title"), artist = md.optString("artist", "");
+            if (artist.isEmpty()) artist = md.optString("app", "");
+            if (!art) {
+                p.setColor(0x99FFFFFF);
+                p.setTextSize(r.height() * 0.26f);
+                drawLines(cv, "♪", cx, r.top + r.height() * 0.32f);
+            }
+            // 曲名 (長ければ縮める)・アーティスト
+            p.setColor(Color.WHITE);
+            p.setFakeBoldText(true);
+            p.setTextSize(fit(ellipsize(title, 18), r.width() * 0.9f, r.height() * 0.15f));
+            drawLines(cv, ellipsize(title, 18), cx, r.top + r.height() * 0.70f);
+            p.setFakeBoldText(false);
+            p.setColor(0xCCFFFFFF);
+            p.setTextSize(fit(ellipsize(artist, 20), r.width() * 0.9f, r.height() * 0.11f));
+            drawLines(cv, ellipsize(artist, 20), cx, r.top + r.height() * 0.86f);
+            // 右上: 再生中 ▶ / 一時停止 ❚❚
+            p.setColor(0xDDFFFFFF);
+            p.setTextSize(m * 0.12f);
+            cv.drawText(md.optBoolean("playing") ? "▶" : "❚❚", r.right - m * 0.12f, r.top + m * 0.17f, p);
+        }
+
+        String ellipsize(String s, int n) { return s.length() <= n ? s : s.substring(0, n - 1) + "…"; }
 
         void drawLive(Canvas cv, String kind, JSONObject f, String label, float m) {
             Calendar c = Calendar.getInstance(TimeZone.getTimeZone("GMT"));
