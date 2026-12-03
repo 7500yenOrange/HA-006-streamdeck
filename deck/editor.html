@@ -93,6 +93,20 @@
   .hkrow .hkkeys:focus { outline: 2px solid var(--accent); }
   .hkrow .hkerr { grid-column: 1 / -1; color: var(--danger); font-size: 12px; }
   .hkrow .hkok { grid-column: 1 / -1; color: #16a34a; font-size: 12px; }
+  #findDlg { width: min(900px, 94vw); max-height: 90vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  #findDlg::backdrop { background: rgba(0,0,0,.45); }
+  #findDlg .fbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  #findQ { flex: 1; min-width: 200px; }
+  #findList { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .frow { display: grid; grid-template-columns: 24px 40px minmax(0, 1.2fr) minmax(0, 1.6fr) minmax(0, 1.4fr); gap: 8px; align-items: center; padding: 5px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .frow:last-child { border-bottom: 0; }
+  .frow:hover { background: var(--accent-soft); }
+  .frow .sw { width: 36px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 16px; overflow: hidden; }
+  .frow .fl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .frow .fa { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .frow a { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #findBulk { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; }
+  #findBulk .grp { display: flex; gap: 6px; align-items: center; }
   #recDlg { width: min(720px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   #recDlg::backdrop { background: rgba(0,0,0,.45); }
   #recStatus { margin: 10px 0; font-weight: 600; min-height: 1.4em; }
@@ -170,6 +184,7 @@
   <button class="btn" id="addPage" title="ページを追加">＋ ページ</button>
   <div class="spacer"></div>
   <span id="status">読み込み中…</span>
+  <button class="btn" id="findBtn" title="全ページ・全プロファイルのボタンを探して、色などをまとめて変更 (Ctrl+F)">🔍 ボタン検索</button>
   <button class="btn" id="usageBtn" title="どのボタンをいつ・何回押したか">📊 使用状況</button>
   <button class="btn" id="hkBtn" title="PC のキーで端末のページ・プロファイルを切り替え">⌨ ホットキー</button>
   <button class="btn" id="undoBtn" title="元に戻す (Ctrl+Z)" disabled>↶</button>
@@ -236,6 +251,32 @@
   <div id="emojiCats" class="ptabs"></div>
   <div id="emojiGrid"></div>
   <div class="keyhelp">端末 (Android 6) で表示できる絵文字だけ並べています。クリックで決定。</div>
+</dialog>
+
+<dialog id="findDlg">
+  <div class="udhead">
+    <b>🔍 ボタン検索・一括変更</b>
+    <span class="spacer"></span>
+    <button class="btn" id="findClose">閉じる</button>
+  </div>
+  <div class="fbar">
+    <input id="findQ" placeholder="ラベル・キー・アプリ名・URL などで検索（空欄 = すべて）">
+    <select id="findType"><option value="">すべての動作</option></select>
+    <select id="findScope"><option value="cur">このプロファイル</option><option value="all">全プロファイル</option></select>
+  </div>
+  <div class="fbar" style="font-size:13px">
+    <label class="row"><input type="checkbox" id="findAll"> すべて選ぶ</label>
+    <span id="findCount" class="keyhelp"></span>
+  </div>
+  <div id="findList"></div>
+  <div id="findBulk">
+    <b>チェックしたボタンを</b>
+    <span class="grp">背景色 <input type="color" id="fbColor" value="#2b2f3a"><button class="btn" type="button" data-bulk="color">変更</button></span>
+    <span class="grp">文字色 <input type="color" id="fbText" value="#ffffff"><button class="btn" type="button" data-bulk="text">変更</button></span>
+    <span class="grp">押し間違い防止 <button class="btn" type="button" data-bulk="confirmOn">オン</button><button class="btn" type="button" data-bulk="confirmOff">オフ</button></span>
+    <span class="grp">ラベルの <input id="fbFrom" placeholder="この文字" style="width:110px"> を <input id="fbTo" placeholder="この文字に" style="width:110px"><button class="btn" type="button" data-bulk="replace">置換</button></span>
+  </div>
+  <div class="keyhelp" style="margin-top:8px">場所をクリックするとそのボタンを開きます。このプロファイルの変更は「保存」するまで端末に反映されず、Ctrl+Z で戻せます。ほかのプロファイルの変更はすぐ保存されます（元に戻す対象外）。色は状態1（トグルの最初の状態）の色を変えます。</div>
 </dialog>
 
 <dialog id="recDlg">
@@ -531,6 +572,147 @@ $("recAdd").onclick = () => {
   recItems = []; $("recDlg").close();
   markDirty(); renderGrid(); renderInspector();
 };
+}
+
+// ---- ボタン検索・一括変更 (全ページ・フォルダの中・全プロファイル) ----
+let findCfgs = {}, findRes = [], findSeq = 0;
+// c の全ボタンを fn(ボタン, ページ番号, フォルダの位置 [..], 番号) で回る
+function walkButtons(c, fn) {
+  (c.pages || []).forEach((pg, pi) => {
+    const rec = (list, path) => (list || []).forEach((b, i) => {
+      if (!b) return;
+      fn(b, pi, path, i);
+      if (b.folder) rec(b.folder.buttons, [...path, i]);
+    });
+    rec(pg.buttons, []);
+  });
+}
+function btnAt(c, r) {
+  let list = c.pages[r.pi] && c.pages[r.pi].buttons;
+  for (const k of r.path) { const f = list && list[k]; list = f && f.folder ? f.folder.buttons : null; }
+  return list ? list[r.idx] : null;
+}
+// 検索の対象になる文字 (見た目・動作の中身すべて)
+function findText(b) {
+  const out = [];
+  const add = v => {
+    if (v == null) return;
+    if (typeof v === "string" || typeof v === "number") out.push(String(v));
+    else if (Array.isArray(v)) v.forEach(add);
+    else if (typeof v === "object") for (const [k, x] of Object.entries(v)) { if (k === "folder" || k === "img") continue; if (k === "type" && TYPES[x]) out.push(TYPES[x]); if (k === "live" && LIVE_KINDS[x]) out.push(LIVE_KINDS[x]); add(x); }
+  };
+  add(b);
+  return out.join("\n").toLowerCase();
+}
+function actSummary(a) {
+  if (!a) return "";
+  const d = a.type === "multi" ? `${(a.actions || []).length} 手順` : a.type === "window" ? (WIN_OPS[a.op] || "") : a.type === "http" ? `${a.method || "GET"} ${a.url || ""}`
+    : a.type === "clip" ? `${a.n ?? 1} 番目` : a.type === "volume" ? (a.device === "app" ? a.app : a.device === "mic" ? "マイク" : "全体") : a.type === "obs" ? (OBS_OPS[a.op] || "") + (a.scene ? " " + a.scene : "")
+    : (a.keys || a.text || a.name || a.path || a.url || a.page || a.command || "");
+  return (TYPES[a.type] || a.type || "").replace(/ \(.*\)$/, "") + (d ? "：" + String(d).replace(/\n/g, " ") : "");
+}
+async function openFind() {
+  const ft = $("findType"), keepType = ft.value;
+  ft.innerHTML = `<option value="">すべての動作</option>` + Object.entries(TYPES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("") + `<option value="live">（ライブ表示のボタン）</option>`;
+  ft.value = keepType;
+  findCfgs = {};
+  if (!$("findDlg").open) $("findDlg").showModal();
+  $("findQ").focus(); $("findQ").select();
+  await runFind();
+}
+async function runFind() {
+  const seq = ++findSeq;
+  const q = $("findQ").value.trim().toLowerCase(), ty = $("findType").value, all = $("findScope").value === "all";
+  const list = all ? profiles : [profile];
+  for (const p of list) {
+    if (p === profile || findCfgs[p]) continue;
+    try { findCfgs[p] = await (await fetch("/api/config?profile=" + encodeURIComponent(p))).json(); } catch { findCfgs[p] = { pages: [] }; }
+    if (seq !== findSeq) return;   // 読み込み中に条件が変わった
+  }
+  const words = q.split(/\s+/).filter(Boolean);
+  findRes = [];
+  for (const p of list) {
+    const c = p === profile ? cfg : findCfgs[p];
+    walkButtons(c, (b, pi, path, idx) => {
+      if (ty === "live" ? !(b.live || (b.toggle && b.toggle.live)) : ty && !(b.action && b.action.type === ty)) return;
+      if (words.length) { const t = findText(b); if (!words.every(w => t.includes(w))) return; }
+      findRes.push({ profile: p, pi, path, idx, pageName: c.pages[pi].name, chain: path.map((k, n) => { const f = btnAt(c, { pi, path: path.slice(0, n), idx: k }); return (f && f.label || "フォルダ").replace(/\n/g, " "); }), b, on: false });
+    });
+  }
+  renderFind();
+}
+function renderFind() {
+  const box = $("findList");
+  box.innerHTML = findRes.length ? findRes.slice(0, 500).map((r, i) => {
+    const b = r.b, lbl = (b.label || (b.live ? "ライブ: " + (LIVE_KINDS[b.live] || b.live) : "") || "（ラベルなし）").replace(/\n/g, " ");
+    const where = ($("findScope").value === "all" ? `${r.profile} › ` : "") + `${r.pageName}${r.chain.map(x => " › 📁" + x).join("")} › #${r.idx + 1}`;
+    return `<div class="frow"><input type="checkbox" data-fi="${i}" ${r.on ? "checked" : ""}>
+      <span class="sw" style="background:${esc(hex(b.color, "#2b2f3a"))};color:${esc(hex(b.textColor, "#ffffff"))}">${esc(b.icon || "")}</span>
+      <span class="fl" title="${esc(lbl)}">${esc(lbl)}${b.confirm ? " 🛡" : ""}${b.toggle ? " ◐" : ""}</span>
+      <span class="fa" title="${esc(actSummary(b.action))}">${esc(actSummary(b.action))}</span>
+      <a href="#" data-go="${i}" title="このボタンを開く">${esc(where)}</a></div>`;
+  }).join("") : `<div class="keyhelp" style="padding:12px">見つかりません</div>`;
+  const n = findRes.filter(r => r.on).length;
+  $("findCount").textContent = `${findRes.length} 個見つかりました${findRes.length > 500 ? "（先頭 500 個を表示）" : ""}${n ? ` ・ ${n} 個を選択中` : ""}`;
+  $("findAll").checked = findRes.length > 0 && n === findRes.length;
+  box.querySelectorAll("[data-fi]").forEach(el => el.onchange = () => { findRes[+el.dataset.fi].on = el.checked; renderFindCount(); });
+  box.querySelectorAll("[data-go]").forEach(el => el.onclick = async e => { e.preventDefault(); await goFind(findRes[+el.dataset.go]); });
+  document.querySelectorAll("[data-bulk]").forEach(x => x.disabled = !n);
+}
+function renderFindCount() {
+  const n = findRes.filter(r => r.on).length;
+  $("findCount").textContent = `${findRes.length} 個見つかりました${n ? ` ・ ${n} 個を選択中` : ""}`;
+  $("findAll").checked = findRes.length > 0 && n === findRes.length;
+  document.querySelectorAll("[data-bulk]").forEach(x => x.disabled = !n);
+}
+async function goFind(r) {
+  if (r.profile !== profile) { if (!leaveOk()) return; await openProfile(r.profile); }
+  pageIdx = r.pi; folderStack = [...r.path]; sel = r.idx; editState = 0; editKind = "tap";
+  $("findDlg").close();
+  renderAll();
+}
+// チェックしたボタンに fn を当てる (このプロファイルは編集中のデータ、ほかは読み直してすぐ保存)
+async function applyFind(fn, what) {
+  const chosen = findRes.filter(r => r.on);
+  if (!chosen.length) return;
+  const others = [...new Set(chosen.filter(r => r.profile !== profile).map(r => r.profile))];
+  if (others.length && !confirm(`${chosen.length} 個のボタンの${what}。\nほかのプロファイル（${others.join("、")}）の分はすぐ保存されます（元に戻す対象外）。よろしいですか？`)) return;
+  let n = 0;
+  for (const r of chosen.filter(r => r.profile === profile)) { const b = btnAt(cfg, r); if (b) { fn(b); n++; } }
+  if (n) { markDirty(); renderGrid(); renderInspector(); }
+  for (const p of others) {
+    const q = "profile=" + encodeURIComponent(p);
+    const c = await (await fetch("/api/config?" + q)).json();
+    for (const r of chosen.filter(r => r.profile === p)) { const b = btnAt(c, r); if (b) { fn(b); n++; } }
+    const res = await fetch("/api/config?" + q, { method: "POST", headers: { "Content-Type": "application/json", "X-Deck": "1" }, body: JSON.stringify(c, null, 2) });
+    if (!res.ok) { alert(`「${p}」を保存できませんでした`); }
+    findCfgs[p] = c;
+  }
+  const keep = new Set(chosen.map(r => `${r.profile}|${r.pi}|${r.path.join(".")}|${r.idx}`));
+  await runFind();
+  for (const r of findRes) if (keep.has(`${r.profile}|${r.pi}|${r.path.join(".")}|${r.idx}`)) r.on = true;   // 選択はそのまま
+  renderFind();
+  $("findCount").textContent += ` ・ ${n} 個を変更しました${n && chosen.some(r => r.profile === profile) ? "（このプロファイルは未保存）" : ""}`;
+}
+function bindFindDlg() {
+  $("findBtn").onclick = openFind;
+  $("findClose").onclick = () => $("findDlg").close();
+  let t = null;
+  $("findQ").oninput = () => { clearTimeout(t); t = setTimeout(runFind, 150); };
+  $("findType").onchange = $("findScope").onchange = runFind;
+  $("findAll").onchange = e => { for (const r of findRes) r.on = e.target.checked; renderFind(); };
+  document.querySelectorAll("[data-bulk]").forEach(x => x.onclick = () => {
+    const op = x.dataset.bulk;
+    if (op === "color") { const v = $("fbColor").value; applyFind(b => { b.color = v; }, "背景色を変えます"); }
+    else if (op === "text") { const v = $("fbText").value; applyFind(b => { b.textColor = v; }, "文字色を変えます"); }
+    else if (op === "confirmOn") applyFind(b => { b.confirm = true; }, "押し間違い防止をオンにします");
+    else if (op === "confirmOff") applyFind(b => { delete b.confirm; }, "押し間違い防止をオフにします");
+    else if (op === "replace") {
+      const from = $("fbFrom").value, to = $("fbTo").value;
+      if (!from) { alert("置き換える文字を入れてください"); return; }
+      applyFind(b => { for (const f of [b, b.toggle]) if (f && typeof f.label === "string") f.label = f.label.split(from).join(to); }, `ラベルの「${from}」を「${to}」に置き換えます`);
+    }
+  });
 }
 
 function stepsHtml(a) {
@@ -1732,6 +1914,7 @@ $("emojiQ").oninput = renderEmoji;
 $("emojiClose").onclick = () => $("emojiDlg").close();
 $("emojiNone").onclick = () => { $("emojiDlg").close(); if (emojiPick) emojiPick(""); };
 bindRecDlg();
+bindFindDlg();
 $("hkBtn").onclick = async () => { await loadHotkeys(); renderHotkeys(); $("hkDlg").showModal(); };
 $("hkAdd").onclick = () => { hk.hotkeys.push({ keys: "", do: "next" }); renderHotkeys(); };
 $("hkSave").onclick = saveHotkeys;
@@ -1758,6 +1941,7 @@ setUsageTimer();
 $("redoBtn").onclick = redo;
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !document.querySelector("dialog[open]")) { e.preventDefault(); openFind(); return; }
   if (document.querySelector("dialog[open]")) return;   // ダイアログ表示中はグリッドのショートカットを効かせない
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
   // 入力欄の中ではブラウザの普通の取り消しを使う
