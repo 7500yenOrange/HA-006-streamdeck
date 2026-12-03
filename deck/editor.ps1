@@ -5,6 +5,7 @@ param([int]$Port = 8766, [string]$Dir)
 $ErrorActionPreference = 'Continue'
 if (-not $Dir) { $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 . (Join-Path $Dir 'common.ps1')
+Initialize-DeckConfig $Dir   # 単体で起動した時も、配置が無ければ見本から作る
 $ConfigPath = Join-Path $Dir 'deck.json'
 $HtmlPath = Join-Path $Dir 'editor.html'
 $Origin = "http://localhost:$Port"

@@ -843,6 +843,8 @@ $Adb = Find-Adb
 if (-not $Adb) { Write-Warning 'adb が見つかりません。Android SDK platform-tools をインストールしてください。' }
 else { Write-Host "adb: $Adb" }
 
+Initialize-DeckConfig $Here   # 初回は見本の配置から deck.json を作る
+
 # 前回端末に表示していたプロファイルから始める
 $script:ProfileName = Get-ActiveProfile $Here
 $script:ConfigPath = Get-DeckProfilePath $Here $script:ProfileName

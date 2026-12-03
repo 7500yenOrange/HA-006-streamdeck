@@ -9,5 +9,13 @@ deck/active-profile.txt
 deck/backups/
 deck/usage.json
 
+# 自分専用の設定・素材 (見本は deck/deck.sample.json。配置のバックアップはエディタの「書き出し」)
+deck/deck.json
+deck/profiles/
+deck/hotkeys.json
+deck/icons/
+deck/sounds/
+deck/shortcuts/
+
 # アプリの署名鍵 (秘密の鍵なので履歴に入れない。控えは %LOCALAPPDATA%\HA006Deck\debug.keystore)
 deck/app/debug.keystore

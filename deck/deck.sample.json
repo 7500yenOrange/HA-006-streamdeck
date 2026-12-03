@@ -1,0 +1,66 @@
+{
+  "orientation": "landscape",
+  "columns": 8,
+  "rows": 5,
+  "background": "#0b0c10",
+  "pages": [
+    {
+      "name": "main",
+      "buttons": [
+        { "label": "前の曲", "icon": "⏮", "color": "#1e3a8a", "action": { "type": "keys", "keys": "media_prev" } },
+        { "label": "再生/停止", "icon": "▶", "color": "#2563eb", "action": { "type": "keys", "keys": "media_play_pause" } },
+        { "label": "次の曲", "icon": "⏭", "color": "#1e3a8a", "action": { "type": "keys", "keys": "media_next" } },
+        { "label": "", "color": "#1e293b", "action": { "type": "volume", "device": "speaker" } },
+        { "label": "ミュート", "icon": "🔊", "color": "#374151", "action": { "type": "mute", "device": "speaker" }, "toggle": { "label": "ミュート中", "icon": "🔇", "color": "#b91c1c" } },
+        { "label": "マイク ON", "icon": "🎤", "color": "#065f46", "action": { "type": "mute", "device": "mic" }, "toggle": { "label": "マイク OFF", "icon": "🔕", "color": "#b91c1c" } },
+        { "label": "スクショ", "icon": "📷", "color": "#7c3aed", "action": { "type": "keys", "keys": "win+shift+s" } },
+        { "label": "ロック", "icon": "🔒", "color": "#991b1b", "confirm": true, "action": { "type": "run", "path": "rundll32.exe", "args": "user32.dll,LockWorkStation" } },
+
+        { "label": "エクスプローラー", "color": "#2b2f3a", "action": { "type": "run", "path": "explorer.exe" } },
+        { "label": "Edge", "color": "#2b2f3a", "action": { "type": "app", "name": "Microsoft Edge" } },
+        { "label": "メモ帳", "color": "#2b2f3a", "action": { "type": "run", "path": "notepad.exe" } },
+        { "label": "電卓", "color": "#2b2f3a", "action": { "type": "run", "path": "calc.exe" } },
+        { "label": "タスクマネージャー", "color": "#2b2f3a", "action": { "type": "run", "path": "taskmgr.exe" } },
+        { "label": "設定", "icon": "⚙", "color": "#2b2f3a", "action": { "type": "url", "url": "ms-settings:" } },
+        { "label": "ターミナル", "color": "#2b2f3a", "action": { "type": "run", "path": "wt.exe" } },
+        { "label": "Google", "icon": "🌐", "color": "#0e7490", "action": { "type": "url", "url": "https://www.google.com" } },
+
+        { "label": "左半分", "icon": "⬅", "color": "#334155", "action": { "type": "window", "op": "left" } },
+        { "label": "右半分", "icon": "➡", "color": "#334155", "action": { "type": "window", "op": "right" } },
+        { "label": "最大化", "icon": "⬆", "color": "#334155", "action": { "type": "window", "op": "max" } },
+        { "label": "次の画面へ", "icon": "🔀", "color": "#334155", "action": { "type": "window", "op": "nextmon" } },
+        { "label": "コピー", "icon": "📋", "color": "#374151", "action": { "type": "keys", "keys": "ctrl+c" } },
+        { "label": "貼り付け", "icon": "📄", "color": "#374151", "action": { "type": "keys", "keys": "ctrl+v" } },
+        { "label": "元に戻す", "icon": "↩", "color": "#4b5563", "action": { "type": "keys", "keys": "ctrl+z" } },
+        { "label": "保存", "icon": "💾", "color": "#4b5563", "action": { "type": "keys", "keys": "ctrl+s" } },
+
+        { "label": "", "color": "#1f2937", "action": { "type": "clip", "n": 1 } },
+        { "label": "", "color": "#1f2937", "action": { "type": "clip", "n": 2 } },
+        { "label": "デスクトップ", "icon": "💻", "color": "#4b5563", "action": { "type": "keys", "keys": "win+d" } },
+        { "label": "Alt+Tab", "color": "#1e40af", "action": { "type": "keys", "keys": "alt+tab" } },
+        { "label": "定型文", "icon": "✏", "color": "#be185d", "action": { "type": "text", "text": "お疲れさまです！" } },
+        { "label": "3 分", "color": "#1f2937", "action": { "type": "timer", "sec": 180 } },
+        { "label": "マクロの例", "icon": "⚡", "color": "#a16207", "action": { "type": "multi", "actions": [ { "type": "run", "path": "notepad.exe" }, { "type": "wait", "ms": 1500 }, { "type": "text", "text": "Stream Deck から入力しました" } ] } },
+        { "label": "閉じる", "icon": "✖", "color": "#7f1d1d", "confirm": true, "action": { "type": "keys", "keys": "alt+f4" } },
+
+        null,
+        { "label": "", "icon": "🕒", "live": "clock", "color": "#111827", "action": { "type": "none" } },
+        { "label": "", "icon": "💾", "live": "disk", "liveDrive": "C", "color": "#1f2937", "action": { "type": "run", "path": "C:\\" } },
+        { "label": "", "icon": "📈", "live": "cpu", "color": "#1f2937", "action": { "type": "run", "path": "taskmgr.exe" } },
+        { "label": "", "icon": "📊", "live": "mem", "color": "#1f2937", "action": { "type": "run", "path": "taskmgr.exe" } },
+        { "label": "", "icon": "🎮", "live": "gpu", "color": "#1f2937", "action": { "type": "run", "path": "taskmgr.exe" } },
+        { "label": "", "icon": "🌐", "live": "net", "color": "#1f2937", "action": { "type": "run", "path": "taskmgr.exe" } },
+        { "label": "", "icon": "⛅", "live": "weather", "liveLoc": { "name": "東京", "lat": 35.68, "lon": 139.69 }, "color": "#0c4a6e", "action": { "type": "none" } }
+      ]
+    },
+    {
+      "name": "YouTube",
+      "type": "youtube"
+    }
+  ],
+  "display": {
+    "dimAfter": 120,
+    "dimLevel": 0.2,
+    "sleepAfter": 900
+  }
+}

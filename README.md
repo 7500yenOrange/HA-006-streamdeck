@@ -4,6 +4,38 @@ USB でつないだ Android 端末 **HA-006**（Android 6.0、横 1024×600）�
 端末のボタンを押すと PC でキー入力・アプリ起動・ミュート・OBS 操作などが行われ、ボタンの配置は PC のブラウザで編集します。
 
 > HA-006 には Wi-Fi が無いため、PC とは **USB ケーブル（adb）だけ**でつながります。インターネットの情報（天気・YouTube のサムネイルなど）は PC が取ってきて端末に渡します。
+> HA-006 以外の Android タブレットでも動きます（下の「はじめかた」）。
+
+---
+
+## はじめかた（新しく使う人へ）
+
+### 必要なもの
+| | 目安 |
+|---|---|
+| PC | Windows 10 / 11（PowerShell など Windows に最初から入っているものだけで動く。サーバーのメモリは 300MB ほど） |
+| タブレット | Android 6.0〜14（Android 15 以降は今のアプリのままだとインストールできない可能性あり）。画面は 7〜10 インチくらいが押しやすい。Wi-Fi は不要 |
+| ケーブル | データ通信できる USB ケーブル（充電専用は不可） |
+| adb | Google の「[Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)」（無料）。`C:\platform-tools\adb.exe` に置くか、PATH を通す |
+
+### 手順
+1. このリポジトリをダウンロード（「Code」→「Download ZIP」を展開、または `git clone`）
+2. タブレットで「開発者向けオプション」→「**USB デバッグ**」をオンにし、PC につないで「この PC を許可」
+3. 端末アプリ `StreamDeck.apk` を [Releases](../../releases) からダウンロードしてインストール
+   ```powershell
+   C:\platform-tools\adb.exe install -r StreamDeck.apk
+   ```
+4. `deck/start.bat` を実行（初回は見本の配置 `deck/deck.sample.json` から自分用の `deck/deck.json` を作ります）
+5. タブレットにボタンが出たら成功。`deck/edit.bat` でエディタを開いて、自分用に変える
+6. 毎回自動で起動したい時は `deck/autostart-on.bat`
+
+- YouTube リモコンを使う時は Chrome に拡張機能を入れる（[YouTube リモコン](#8-youtube-リモコン)）。OBS 連携は OBS 28 以降（[OBS 連携](#9-obs-連携)）
+- 自分の配置（`deck.json`・`profiles/`・画像・効果音など）は Git に入らない設定です。バックアップはエディタの「書き出し」で zip にします
+- 端末アプリを自分でビルドする時は [端末アプリの更新（ビルド）](#13-端末アプリの更新ビルド)
+
+### セキュリティについて
+- PC のサーバーは PC 自身からの接続（127.0.0.1）しか受け付けず、端末とは USB の中だけでやり取りします
+- ただし USB の向こうから来た接続は確認なしで信用するので、**タブレットは Stream Deck 専用にし、知らないアプリを入れない**でください（タブレットのアプリから PC のボタンを押せてしまうため）。Wi-Fi 付きの機種は機内モードがおすすめです
 
 ---
 
@@ -43,7 +75,7 @@ USB でつないだ Android 端末 **HA-006**（Android 6.0、横 1024×600）�
 | サーバー | `deck/server.ps1`（共通処理 `common.ps1`） | 端末との通信、キー入力・アプリ起動などの実行、設定の配信 |
 | エディタ | `deck/editor.ps1` + `editor.html` | ブラウザでボタン配置を編集（http://localhost:8766/） |
 | YouTube 拡張 | `deck/youtube-extension` | Chrome の YouTube / YouTube Music の状態を読み、操作する |
-| 設定 | `deck/deck.json`（メイン）、`deck/profiles/*.json` | ボタン配置（エディタで編集するので直接触らなくて大丈夫） |
+| 設定 | `deck/deck.json`（メイン）、`deck/profiles/*.json` | ボタン配置（エディタで編集するので直接触らなくて大丈夫）。初回は見本 `deck/deck.sample.json` から作られる |
 
 ---
 
@@ -60,7 +92,7 @@ USB でつないだ Android 端末 **HA-006**（Android 6.0、横 1024×600）�
 | サーバーの記録を見る | `deck/server.log`（画面なしで起動した時の記録。起動のたびに上書き） |
 
 - サーバーが動いている時に `start.bat` を実行すると「すでに起動しています」と出て終わります。
-- プロジェクトのフォルダは S: ドライブにあります。サインイン時に S: が使えないと自動起動に失敗するので、その時は `start.bat` で起動してください。
+- プロジェクトのフォルダを外付けや別のドライブに置いている場合、サインイン時にそのドライブが使えないと自動起動に失敗します。その時は `start.bat` で起動してください。
 
 ---
 
@@ -273,7 +305,9 @@ Windows には Git を入れず、WSL の Ubuntu の Git を使っています�
 | `deck/save-history.bat` | 今の状態を保存（メモを入力） |
 | `deck/show-history.bat` | 保存した履歴を一覧表示 |
 
-履歴に入れないもの：`StreamDeck.apk`、`server.log`、`active-profile.txt`、`backups/`、署名鍵 `app/debug.keystore`（控えは `%LOCALAPPDATA%\HA006Deck\debug.keystore`）。
+履歴に入れないもの：`StreamDeck.apk`、`server.log`、`active-profile.txt`、`backups/`、`usage.json`、署名鍵 `app/debug.keystore`（控えは `%LOCALAPPDATA%\HA006Deck\debug.keystore`）。
+
+自分専用の設定（`deck.json`・`profiles/`・`hotkeys.json`）と素材（`icons/`・`sounds/`・`shortcuts/`）も履歴に入れません。このリポジトリは公開しているので、Webhook のトークンなどが GitHub に上がらないようにするためです。ボタン配置のバックアップはエディタの「⋯」→「書き出し」で取ってください。
 
 ---
 
@@ -320,7 +354,9 @@ Windows には Git を入れず、WSL の Ubuntu の Git を使っています�
 | `deck/media.ps1` | 再生中の曲の情報を読む（サーバーが裏で動かす） |
 | `deck/clip.ps1` | クリップボード履歴を覚える（サーバーが裏で動かす。メモリのみ） |
 | `deck/common.ps1` | キー入力・アイコン・音・OBS・プロファイルなどの共通処理 |
-| `deck/deck.json`、`deck/profiles/` | ボタン配置（プロファイル） |
+| `deck/deck.json`、`deck/profiles/` | ボタン配置（プロファイル）。自分専用なので Git には入れない |
+| `deck/deck.sample.json` | 見本の配置（初回起動時に `deck.json` の元になる） |
+| `LICENSE` | MIT ライセンス |
 | `deck/icons/`、`deck/sounds/`、`deck/shortcuts/` | 自分の画像・効果音・ドラッグで追加したショートカット |
 | `deck/app/` | 端末アプリのソース・アイコン・署名鍵 |
 | `deck/youtube-extension/` | YouTube 用 Chrome 拡張機能 |

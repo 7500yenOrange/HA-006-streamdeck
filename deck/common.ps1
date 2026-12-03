@@ -1123,6 +1123,20 @@ function Test-DeckProfileName([string]$n) {
     return [bool]($n -and $n.Length -le 40 -and $n -notmatch '[\\/:*?"<>|\r\n\t]' -and $n.Trim() -eq $n -and $n -notin '.', '..')
 }
 
+# 初めて起動した時: ボタン配置 (deck.json) が無ければ見本 (deck.sample.json) から作る
+#   deck.json は自分専用の配置なので Git には入れない (.gitignore)
+function Initialize-DeckConfig([string]$dir) {
+    $cfg = Join-Path $dir 'deck.json'
+    if (Test-Path -LiteralPath $cfg) { return }
+    $sample = Join-Path $dir 'deck.sample.json'
+    if (Test-Path -LiteralPath $sample) {
+        Copy-Item -LiteralPath $sample -Destination $cfg
+        Write-Host '[設定] 見本の配置 (deck.sample.json) から deck.json を作りました。エディタで自由に変えてください' -ForegroundColor Yellow
+    } else {
+        [IO.File]::WriteAllText($cfg, '{"columns":5,"rows":3,"pages":[{"name":"main","buttons":[]}]}', (New-Object Text.UTF8Encoding $false))
+    }
+}
+
 function Get-DeckProfilePath([string]$dir, [string]$name) {
     if (-not $name -or $name -eq $script:MainProfile) { return Join-Path $dir 'deck.json' }
     return Join-Path (Join-Path $dir 'profiles') "$name.json"
