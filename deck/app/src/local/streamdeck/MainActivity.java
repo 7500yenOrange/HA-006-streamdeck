@@ -1,5 +1,8 @@
 package local.streamdeck;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -620,8 +623,107 @@ public class MainActivity extends Activity {
             return cy * cols + cx;
         }
 
+        // ---- スワイプでページ切替: 指に付いてページが動く ----
+        boolean swiping, snapping;
+        float swipeDx;
+        Bitmap swCur, swNext, swPrev;
+        ValueAnimator swAnim;
+        long dotsUntil;   // ページ位置の点を出しておく時刻
+
+        // ページ pg を絵にする (スワイプ中に並べて動かす)
+        Bitmap snapPage(int pg) {
+            int W = getWidth(), H = getHeight();
+            if (W <= 0 || H <= 0) return null;
+            Bitmap bm;
+            try { bm = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565); } catch (OutOfMemoryError e) { return null; }
+            int sp = page, spr = pressed;
+            ArrayList<Integer> fp = new ArrayList<Integer>(folderPath);
+            if (pg != sp) { page = pg; folderPath.clear(); }
+            pressed = -1;
+            snapping = true;
+            try { drawContent(new Canvas(bm)); }
+            finally {
+                snapping = false;
+                page = sp; pressed = spr;
+                folderPath.clear(); folderPath.addAll(fp);
+            }
+            return bm;
+        }
+
+        void startSwipe() {
+            int n = pages().length();
+            removeCallbacks(holdRun);
+            pressed = -1; secondTap = false; volCell = -1; volDrag = false;
+            swCur = snapPage(page);
+            swNext = snapPage((page + 1) % n);
+            swPrev = n == 2 ? swNext : snapPage((page - 1 + n) % n);
+            swiping = swCur != null && swNext != null && swPrev != null;
+            if (!swiping) dropSwipe();
+        }
+
+        void dropSwipe() {
+            swiping = false;
+            swCur = swNext = swPrev = null;   // 古い Android でも GC に任せる (描画中の recycle を避ける)
+        }
+
+        // 指を離した: 一定以上動かしたか素早く払ったら次 / 前のページへ、それ以外は元に戻す
+        void endSwipe(boolean cancel) {
+            if (!swiping) return;
+            int W = getWidth();
+            long dt = SystemClock.uptimeMillis() - downT;
+            final int dir = cancel ? 0 : (Math.abs(swipeDx) > W / 4f || (dt < 300 && Math.abs(swipeDx) > W * 0.06f)) ? (swipeDx < 0 ? 1 : -1) : 0;
+            final float from = swipeDx, to = dir == 0 ? 0 : -dir * W;
+            swAnim = ValueAnimator.ofFloat(0f, 1f);
+            swAnim.setDuration((long) Math.max(90, Math.min(220, Math.abs(to - from) / W * 260)));
+            swAnim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            swAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override public void onAnimationUpdate(ValueAnimator va) { swipeDx = from + (to - from) * (Float) va.getAnimatedValue(); invalidate(); }
+            });
+            swAnim.addListener(new AnimatorListenerAdapter() {
+                boolean done;
+                @Override public void onAnimationEnd(Animator an) {
+                    if (done) return; done = true;
+                    swAnim = null;
+                    dropSwipe();
+                    if (dir != 0) turnPage(dir); else invalidate();
+                }
+            });
+            swAnim.start();
+        }
+
         @Override
         protected void onDraw(Canvas cv) {
+            if (swiping && !sleeping) {
+                int W = getWidth();
+                cv.drawBitmap(swCur, swipeDx, 0, null);
+                Bitmap nb = swipeDx < 0 ? swNext : swPrev;
+                if (swipeDx != 0) cv.drawBitmap(nb, swipeDx < 0 ? swipeDx + W : swipeDx - W, 0, null);
+                drawDots(cv, swipeDx < -W / 2f ? 1 : swipeDx > W / 2f ? -1 : 0);
+                return;
+            }
+            drawContent(cv);
+            if (!sleeping && SystemClock.uptimeMillis() < dotsUntil) drawDots(cv, 0);
+        }
+
+        // ページ位置の点 (下の真ん中)。shift = スワイプ中に半分を越えた側
+        void drawDots(Canvas cv, int shift) {
+            int n = pages().length();
+            if (n < 2 || cfg == null) return;
+            int cur = ((page + shift) % n + n) % n;
+            float m = Math.min(getWidth(), getHeight());
+            float rad = m * 0.011f, step = rad * 3.4f, cy = getHeight() - rad * 3.2f;
+            float x0 = getWidth() / 2f - (n - 1) * step / 2f;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x99000000);
+            rr.set(x0 - rad * 2.6f, cy - rad * 2.2f, x0 + (n - 1) * step + rad * 2.6f, cy + rad * 2.2f);
+            cv.drawRoundRect(rr, rad * 2.2f, rad * 2.2f, p);
+            for (int k = 0; k < n; k++) {
+                p.setColor(k == cur ? 0xFFFFFFFF : 0x66FFFFFF);
+                cv.drawCircle(x0 + k * step, cy, k == cur ? rad * 1.15f : rad, p);
+            }
+        }
+
+        void drawContent(Canvas cv) {
             if (sleeping) { cv.drawColor(Color.BLACK); return; }   // 消灯中
             cv.drawColor(parseColor(cfg == null ? null : cfg.optString("background", null), 0xFF0B0C10));
             p.setTextAlign(Paint.Align.CENTER);
@@ -1501,6 +1603,8 @@ public class MainActivity extends Activity {
             folderPath.clear();
             pressed = -1;
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            dotsUntil = SystemClock.uptimeMillis() + 1200;   // 何ページ目かを少しの間だけ表示
+            postInvalidateDelayed(1250);
             invalidate();
         }
 
@@ -1529,6 +1633,7 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
+            if (swAnim != null && e.getActionMasked() == MotionEvent.ACTION_DOWN) swAnim.end();   // 前のスワイプの動きを終わらせてから
             if (isYt()) return ytTouch(e);
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
@@ -1558,7 +1663,15 @@ public class MainActivity extends Activity {
                     invalidate();
                     return true;
                 }
-                case MotionEvent.ACTION_MOVE:
+                case MotionEvent.ACTION_MOVE: {
+                    // 横に動かしたらスワイプ: ページが指に付いて動く
+                    float mdx = e.getX() - downX, mdy = e.getY() - downY;
+                    if (swiping) { swipeDx = mdx; invalidate(); return true; }
+                    if (!volDrag && !holdFired && pages().length() > 1 && Math.abs(mdx) > getWidth() * 0.035f && Math.abs(mdx) > Math.abs(mdy) * 1.5f) {
+                        startSwipe();
+                        if (swiping) { swipeDx = mdx; invalidate(); return true; }
+                    }
+                }
                     if (volCell >= 0) {
                         float h = getHeight() / (float) rows, dy = downY - e.getY();
                         if (!volDrag && Math.abs(dy) > h * 0.12f) { volDrag = true; removeCallbacks(holdRun); secondTap = false; }
@@ -1577,6 +1690,7 @@ public class MainActivity extends Activity {
                     return true;
                 case MotionEvent.ACTION_UP: {
                     removeCallbacks(holdRun);
+                    if (swiping) { endSwipe(false); return true; }
                     if (volCell >= 0 && volDrag) {
                         int[] v = vols.get(volKey);
                         if (v != null) sendVol(v[0], true);
@@ -1608,6 +1722,7 @@ public class MainActivity extends Activity {
                 }
                 case MotionEvent.ACTION_CANCEL:
                     removeCallbacks(holdRun);
+                    if (swiping) endSwipe(true);
                     volCell = -1; volDrag = false;
                     pressed = -1;
                     invalidate();

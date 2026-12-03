@@ -237,6 +237,13 @@ function Invoke-EditorRequest($ctx) {
             $names = @(); try { $names = @([DeckAudio]::AppNames()) } catch { }
             Send-Text $ctx (ConvertTo-Json -InputObject $names -Compress)
         }
+        'GET /api/windows' {
+            # ウィンドウ配置の候補: 今ウィンドウを開いているアプリのプロセス名とモニターの台数
+            $names = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -notin 'ApplicationFrameHost', 'TextInputHost', 'explorer', 'SystemSettings' } |
+                ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
+            $mons = 1; try { Add-Type -AssemblyName System.Windows.Forms; $mons = [Windows.Forms.Screen]::AllScreens.Count } catch { }
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ procs = $names; monitors = $mons } -Compress)
+        }
         'GET /api/sounds' { Send-Text $ctx (ConvertTo-Json -InputObject (Get-DeckSounds) -Compress) }
         'POST /api/sound' {
             # 自分の効果音を追加 (deck\sounds に保存)

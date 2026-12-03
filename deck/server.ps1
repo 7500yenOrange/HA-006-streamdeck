@@ -276,8 +276,15 @@ function Receive-DeckJobs($writer) {
         if (-not $j.Handle.IsCompleted) { continue }
         $msg = $null
         try {
-            [void]$j.PS.EndInvoke($j.Handle)
+            $out = $j.PS.EndInvoke($j.Handle)
             if ($j.PS.Streams.Error.Count) { $msg = [string]$j.PS.Streams.Error[0] }
+            # 「応答を端末に表示」の HTTP リクエストの結果
+            foreach ($o in @($out)) {
+                if ($null -eq $o -or -not ($o.PSObject.Properties.Name -contains 'DeckShow')) { continue }
+                $show = ([string]$o.DeckShow) -replace '[\r\n]+', ' '
+                Write-Host "[$($j.Label)] 応答 $($show.Split(' ')[0])"
+                if ($writer) { try { Send-Line $writer "MSG $($j.Label): $show" } catch { } }
+            }
         } catch {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
@@ -369,7 +376,7 @@ function Invoke-DeckLine([string]$line, $writer) {
                 }
                 Write-Host "[押下] $lbl"
                 if ($act.type -eq 'profile') { Switch-DeckProfile ([string]$act.name) }   # プロファイル切り替え (次のループで新しい配置を送る)
-                elseif ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
+                elseif ($act.type -in 'multi', 'http') { Start-DeckJob $act $lbl }   # 複数の手順・HTTP は裏で実行 (待ちの間も端末が止まらない)
                 elseif ($kind -eq 'tap' -and $act -eq $btn.action -and $btn.focusRunning -ne $false -and ($rp = Get-ActionProcess $btn) -and (Show-RunningApp $rp)) {
                     Write-Host '  → 起動中なので前面に出しました'   # アプリボタン: 起動中ならもう一つ起動せず前面へ
                 }

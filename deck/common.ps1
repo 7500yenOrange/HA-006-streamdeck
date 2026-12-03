@@ -559,6 +559,134 @@ public static class DeckWin {
     }
 }
 
+// ウィンドウ配置: 左半分・右半分・最大化・別モニターへ など (位置はモニターの作業領域 = タスクバーを除いた範囲に対する割合)
+public static class DeckPlace {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    delegate bool MonProc(IntPtr m, IntPtr dc, ref RECT r, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int n);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr c);
+    [ThreadStatic] static bool physFrame;   // 対象が高 DPI 対応 (モニターごと) なら DWM の枠 (実ピクセル) を使う
+
+    // 前面のウィンドウ (デスクトップ・タスクバーは対象外)
+    public static IntPtr Foreground() {
+        IntPtr h = GetForegroundWindow();
+        if (h == IntPtr.Zero) return h;
+        h = GetAncestor(h, 2 /* GA_ROOT */);
+        var sb = new System.Text.StringBuilder(64); GetClassName(h, sb, 64);
+        string c = sb.ToString();
+        if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return IntPtr.Zero;
+        return h;
+    }
+
+    static List<RECT> Monitors() {
+        var res = new List<RECT>();
+        var hs = new List<IntPtr>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref RECT r, IntPtr l) => { hs.Add(m); return true; }, IntPtr.Zero);
+        foreach (var m in hs) res.Add(Work(m));
+        res.Sort((a, b) => a.L != b.L ? a.L.CompareTo(b.L) : a.T.CompareTo(b.T));   // 左のモニターから 1, 2, …
+        return res;
+    }
+    static RECT Work(IntPtr mon) { var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(mi); GetMonitorInfo(mon, ref mi); return mi.rcWork; }
+    static int IndexOf(List<RECT> ms, RECT w) { for (int i = 0; i < ms.Count; i++) if (ms[i].L == w.L && ms[i].T == w.T && ms[i].R == w.R && ms[i].B == w.B) return i; return 0; }
+
+    // 見えている枠 (Windows 10 以降の見えない縁を除く)
+    static RECT Frame(IntPtr h) { RECT r; if (!physFrame) { GetWindowRect(h, out r); return r; } if (DwmGetWindowAttribute(h, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r); return r; }
+
+    static void MoveFrame(IntPtr h, int x, int y, int w, int hh) {
+        RECT win, fr; GetWindowRect(h, out win); fr = Frame(h);
+        int dl = fr.L - win.L, dt = fr.T - win.T, dr = win.R - fr.R, db = win.B - fr.B;
+        if (!SetWindowPos(h, IntPtr.Zero, x - dl, y - dt, w + dl + dr, hh + dt + db, 0x0014 /* NOZORDER | NOACTIVATE */))
+            throw new Exception("ウィンドウを動かせませんでした (管理者として実行中のアプリは動かせません)");
+    }
+
+    // op: left/right/top/bottom/tl/tr/bl/br/max/min/restore/center/nextmon/prevmon/custom
+    // mon: 0 = 今のモニター、1〜 = 左から何番目のモニター。x,y,w,h は custom の割合 (0〜1)
+    public static void Do(IntPtr h, string op, int mon, double x, double y, double w, double hh) {
+        if (h == IntPtr.Zero || !IsWindow(h)) throw new Exception("動かすウィンドウがありません");
+        // 座標の数え方を対象のウィンドウに合わせる (高 DPI 非対応の古いアプリは Windows が拡大した座標で扱う)
+        IntPtr old = IntPtr.Zero;
+        physFrame = true;
+        try {
+            IntPtr ctx = GetWindowDpiAwarenessContext(h);
+            physFrame = GetAwarenessFromDpiAwarenessContext(ctx) == 2;
+            old = SetThreadDpiAwarenessContext(physFrame ? new IntPtr(-4) /* PER_MONITOR_AWARE_V2 */ : ctx);
+        } catch (EntryPointNotFoundException) { physFrame = false; }
+        try {
+            var ms = Monitors();
+            int cur = IndexOf(ms, Work(MonitorFromWindow(h, 2 /* NEAREST */)));
+            int ti = (mon >= 1 && mon <= ms.Count) ? mon - 1 : cur;
+            if (mon > ms.Count) throw new Exception("モニター " + mon + " がありません (今は " + ms.Count + " 台)");
+            RECT a = ms[ti];
+            int aw = a.R - a.L, ah = a.B - a.T;
+            switch (op) {
+                case "min": ShowWindow(h, 6); return;
+                case "restore": ShowWindow(h, 9); return;
+                case "max":
+                    if (IsZoomed(h) && ti == cur) { ShowWindow(h, 9); return; }   // 最大化中ならもう一度で元のサイズ
+                    if (IsZoomed(h) || IsIconic(h)) ShowWindow(h, 9);
+                    if (ti != cur) { RECT f0 = Frame(h); MoveFrame(h, a.L + 20, a.T + 20, Math.Min(f0.R - f0.L, aw - 40), Math.Min(f0.B - f0.T, ah - 40)); }
+                    ShowWindow(h, 3); return;
+                case "nextmon":
+                case "prevmon": {
+                    if (ms.Count < 2) throw new Exception("モニターが 1 台だけです");
+                    int ni = ((cur + (op == "nextmon" ? 1 : -1)) % ms.Count + ms.Count) % ms.Count;
+                    bool zoomed = IsZoomed(h);
+                    if (zoomed || IsIconic(h)) ShowWindow(h, 9);
+                    RECT f = Frame(h), s = ms[cur], d = ms[ni];
+                    double sw = s.R - s.L, sh = s.B - s.T, dw = d.R - d.L, dh = d.B - d.T;
+                    int nw = (int)Math.Min(dw, (f.R - f.L) * dw / sw), nh = (int)Math.Min(dh, (f.B - f.T) * dh / sh);
+                    int nx = d.L + (int)((f.L - s.L) * dw / sw), ny = d.T + (int)((f.T - s.T) * dh / sh);
+                    nx = Math.Max(d.L, Math.Min(nx, d.R - nw)); ny = Math.Max(d.T, Math.Min(ny, d.B - nh));
+                    MoveFrame(h, nx, ny, nw, nh);
+                    if (zoomed) ShowWindow(h, 3);
+                    return;
+                }
+            }
+            if (IsZoomed(h) || IsIconic(h)) ShowWindow(h, 9);
+            double fx, fy, fw, fh;
+            switch (op) {
+                case "left": fx = 0; fy = 0; fw = .5; fh = 1; break;
+                case "right": fx = .5; fy = 0; fw = .5; fh = 1; break;
+                case "top": fx = 0; fy = 0; fw = 1; fh = .5; break;
+                case "bottom": fx = 0; fy = .5; fw = 1; fh = .5; break;
+                case "tl": fx = 0; fy = 0; fw = .5; fh = .5; break;
+                case "tr": fx = .5; fy = 0; fw = .5; fh = .5; break;
+                case "bl": fx = 0; fy = .5; fw = .5; fh = .5; break;
+                case "br": fx = .5; fy = .5; fw = .5; fh = .5; break;
+                case "center": {
+                    RECT f = Frame(h);
+                    int cw = Math.Min(f.R - f.L, aw), ch = Math.Min(f.B - f.T, ah);
+                    MoveFrame(h, a.L + (aw - cw) / 2, a.T + (ah - ch) / 2, cw, ch);
+                    return;
+                }
+                case "custom": fx = x; fy = y; fw = w; fh = hh; break;
+                default: throw new Exception("未対応の配置: " + op);
+            }
+            fx = Math.Max(0, Math.Min(1, fx)); fy = Math.Max(0, Math.Min(1, fy));
+            fw = Math.Max(0.05, Math.Min(1 - fx, fw)); fh = Math.Max(0.05, Math.Min(1 - fy, fh));
+            int px = a.L + (int)Math.Round(fx * aw), py = a.T + (int)Math.Round(fy * ah);
+            MoveFrame(h, px, py, a.L + (int)Math.Round((fx + fw) * aw) - px, a.T + (int)Math.Round((fy + fh) * ah) - py);
+        } finally {
+            if (old != IntPtr.Zero) try { SetThreadDpiAwarenessContext(old); } catch { }
+        }
+    }
+}
+
 // Windows のシェルからアプリ/ファイルのアイコンを PNG で取り出す
 public static class DeckIcon {
     [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -1050,6 +1178,54 @@ function Invoke-DeckAction($a) {
             $Shared.ClipIgnore = $t
             [DeckSys]::SetClipText($t)
             if ($a.paste -ne $false) { Start-Sleep -Milliseconds 80; [DeckInput]::Keys('ctrl+v') }
+        }
+        'window' {
+            # ウィンドウ配置: op (left/right/max/nextmon/custom など)、app = 動かすアプリのプロセス名 (空 = 前面のウィンドウ)、mon = モニター番号 (0 / 空 = 今のモニター)
+            $h = [IntPtr]::Zero
+            if ($a.app) {
+                $n = ([string]$a.app) -replace '\.exe$', ''
+                $w = @(Find-ProcWindows $n)
+                if (-not $w.Count) { throw "$n のウィンドウがありません (起動していないか、ウィンドウを開いていません)" }
+                $h = $w[0]
+            } else { $h = [DeckPlace]::Foreground() }
+            if ($h -eq [IntPtr]::Zero) { throw '動かすウィンドウがありません (デスクトップやタスクバーは動かせません)' }
+            $pct = { param($v, $d) if ($null -eq $v -or "$v" -eq '') { $d } else { [Math]::Max(0, [Math]::Min(100, [double]$v)) / 100 } }
+            [DeckPlace]::Do($h, $(if ($a.op) { [string]$a.op } else { 'left' }), [int]$a.mon,
+                (& $pct $a.x 0), (& $pct $a.y 0), (& $pct $a.w 0.5), (& $pct $a.h 1))
+        }
+        'http' {
+            # Webhook / HTTP リクエスト: url, method (GET/POST/PUT/PATCH/DELETE), body, headers ("名前: 値" を 1 行ずつ), show = 応答を端末に表示
+            $u = ([string]$a.url).Trim()
+            if ($u -notmatch '^https?://[^\s/]+') { throw 'URL は http:// か https:// で始めてください' }
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $m = if ($a.method) { ([string]$a.method).ToUpper() } else { 'GET' }
+            if ($m -notin 'GET', 'POST', 'PUT', 'PATCH', 'DELETE') { throw "未対応のメソッド: $m" }
+            $hd = @{}; $ct = $null
+            foreach ($ln in ([string]$a.headers) -split "`r?`n") {
+                if ($ln -notmatch '^\s*([!#$%&''*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.*?)\s*$') { continue }
+                if ($Matches[1] -eq 'Content-Type') { $ct = $Matches[2] } else { $hd[$Matches[1]] = $Matches[2] }
+            }
+            $p = @{ Uri = $u; Method = $m; UseBasicParsing = $true; TimeoutSec = 15; Headers = $hd }
+            $body = [string]$a.body
+            if ($m -ne 'GET' -and $body) {
+                if (-not $ct) { $ct = if ($body.TrimStart() -match '^[\[{]') { 'application/json; charset=utf-8' } else { 'text/plain; charset=utf-8' } }
+                $p.Body = [Text.Encoding]::UTF8.GetBytes($body)
+                $p.ContentType = $ct
+            }
+            try { $r = Invoke-WebRequest @p }
+            catch {
+                $resp = $_.Exception.Response
+                if ($resp -and $resp.StatusCode) { throw "HTTP $([int]$resp.StatusCode) ($($resp.StatusDescription))" }
+                throw "送れませんでした: $($_.Exception.Message)"
+            }
+            if ($a.show) {
+                # 応答の本文 (UTF-8 として読む。長い時は先頭だけ)
+                $txt = ''
+                try { $txt = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) } catch { $txt = [string]$r.Content }
+                $txt = ($txt -replace '\s+', ' ').Trim()
+                if ($txt.Length -gt 120) { $txt = $txt.Substring(0, 120) + '…' }
+                [pscustomobject]@{ DeckShow = "$([int]$r.StatusCode) $txt".Trim() }
+            }
         }
         'none' { }   # 何もしない (ライブ表示だけのボタンなど)
         'sound' {

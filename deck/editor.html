@@ -267,6 +267,11 @@ const PRESETS = [
   { label: "ミュート", icon: "🔇", color: "#b91c1c", action: { type: "keys", keys: "volume_mute" } },
   { label: "ミュート", icon: "🔊", color: "#374151", action: { type: "mute", device: "speaker" }, toggle: { label: "ミュート中", icon: "🔇", color: "#b91c1c" } },
   { label: "", color: "#1f2937", action: { type: "clip", n: 1 }, _name: "クリップボード履歴" },
+  { label: "左半分", icon: "⬅", color: "#334155", action: { type: "window", op: "left" }, _name: "ウィンドウを左半分" },
+  { label: "右半分", icon: "➡", color: "#334155", action: { type: "window", op: "right" }, _name: "ウィンドウを右半分" },
+  { label: "最大化", icon: "⬆", color: "#334155", action: { type: "window", op: "max" }, _name: "ウィンドウを最大化" },
+  { label: "次の画面へ", icon: "🔀", color: "#334155", action: { type: "window", op: "nextmon" }, _name: "ウィンドウを次のモニターへ" },
+  { label: "Webhook", icon: "🔗", color: "#0f766e", action: { type: "http", method: "POST", url: "https://", body: "{\"content\":\"\"}" }, _name: "Webhook / HTTP リクエスト" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "speaker" }, _name: "音量スライダー" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "mic" }, _name: "マイク音量スライダー" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "app", app: "chrome" }, _name: "アプリの音量スライダー" },
@@ -298,10 +303,29 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", volume: "音量スライダー (全体 / マイク / アプリ別)", clip: "クリップボード履歴を貼り付け", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", volume: "音量スライダー (全体 / マイク / アプリ別)", clip: "クリップボード履歴を貼り付け", window: "ウィンドウ配置 (左半分・最大化・別モニターへ)", http: "Webhook / HTTP リクエスト", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
-const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", obs: "OBS", powershell: "PowerShell" };
-const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, obs: { op: "record" }, powershell: { command: "" } };
+const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", window: "ウィンドウ配置", http: "HTTP リクエスト", obs: "OBS", powershell: "PowerShell" };
+const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, window: { op: "left" }, http: { url: "https://", method: "POST" }, obs: { op: "record" }, powershell: { command: "" } };
+
+// ---- ウィンドウ配置 ----
+const WIN_OPS = { left: "左半分", right: "右半分", top: "上半分", bottom: "下半分", tl: "左上 1/4", tr: "右上 1/4", bl: "左下 1/4", br: "右下 1/4", max: "最大化（最大化中なら元のサイズへ）", min: "最小化", center: "中央へ（サイズはそのまま）", nextmon: "次のモニターへ", prevmon: "前のモニターへ", custom: "位置と大きさを指定" };
+const WIN_NOMON = ["min", "nextmon", "prevmon"];   // モニター指定を使わない配置
+let winInfo = { procs: [], monitors: 1 };
+async function loadWindows() {
+  const before = winInfo.monitors;
+  try { winInfo = await (await fetch("/api/windows")).json(); winInfo.procs = [].concat(winInfo.procs || []); } catch { }
+  const dl = $("al-win"); if (dl) dl.innerHTML = winInfo.procs.map(n => `<option value="${esc(n)}">`).join("");
+  if (winInfo.monitors !== before) renderInspector();   // モニターの台数が分かったら選択肢を出し直す
+}
+const winLists = () => `<datalist id="al-win">${winInfo.procs.map(n => `<option value="${esc(n)}">`).join("")}</datalist>`;
+function monSelect(attr, cur) {
+  const n = Math.max(winInfo.monitors || 1, +cur || 0);
+  let h = `<option value="0" ${!cur ? "selected" : ""}>今のモニター</option>`;
+  for (let k = 1; k <= n; k++) h += `<option value="${k}" ${+cur === k ? "selected" : ""}>モニター ${k}${k === 1 ? "（左端）" : ""}</option>`;
+  return `<select ${attr}>${h}</select>`;
+}
+const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 // ---- 効果音 / タイマー ----
 let sounds = { mine: [], windows: [] };
@@ -378,6 +402,12 @@ function stepFields(s, i) {
     case "mute": return `<div class="row"><select data-s="${i}" data-k="device">${opt("speaker", s.device || "speaker", "スピーカー")}${opt("mic", s.device, "マイク")}</select>
       <select data-s="${i}" data-k="mode">${opt("toggle", s.mode || "toggle", "切り替え")}${opt("on", s.mode, "ミュートする")}${opt("off", s.mode, "解除する")}</select></div>`;
     case "powershell": return `<textarea data-s="${i}" data-k="command" rows="2" placeholder="PowerShell のコマンド">${esc(s.command)}</textarea>`;
+    case "window": return `<div class="row"><select data-s="${i}" data-k="op">${Object.entries(WIN_OPS).filter(([k]) => k !== "custom").map(([k, v]) => opt(k, s.op || "left", v)).join("")}</select>` +
+      (WIN_NOMON.includes(s.op) ? "" : monSelect(`data-s="${i}" data-k="mon"`, s.mon)) + `</div>` +
+      inp("app", "動かすアプリのプロセス名（空 = 前面のウィンドウ）", `list="al-win"`) + winLists();
+    case "http": return `<div class="row"><select data-s="${i}" data-k="method">${HTTP_METHODS.map(m => opt(m, s.method || "GET", m)).join("")}</select>${inp("url", "https://…")}</div>` +
+      (s.method && s.method !== "GET" ? `<textarea data-s="${i}" data-k="body" rows="2" placeholder='送る内容（例: {"content":"配信開始"}）'>${esc(s.body)}</textarea>` : "") +
+      `<textarea data-s="${i}" data-k="headers" rows="1" placeholder="ヘッダー（任意。1 行に 1 つ: Authorization: Bearer …）">${esc(s.headers)}</textarea>`;
     case "obs": return `<select data-s="${i}" data-k="op">${Object.entries(OBS_OPS).map(([k, v]) => opt(k, s.op || "record", v)).join("")}</select>` +
       (s.op === "scene" ? inp("scene", "シーン名", `list="al-obs-scene"`) : "") +
       (s.op === "mute" ? inp("input", "音声の名前（例: マイク/AUX）", `list="al-obs-input"`) : "") + obsLists();
@@ -413,9 +443,10 @@ function bindSteps(box, a) {
     const s = steps[i];
     if (k === "sec") s.ms = Math.round(Math.max(0, Math.min(60, +el.value || 0)) * 1000);
     else if (el.type === "checkbox") { if (el.checked) s[k] = true; else delete s[k]; }
-    else if (el.value === "" && ["target", "args"].includes(k)) delete s[k];
+    else if (el.value === "" && ["target", "args", "app", "body", "headers"].includes(k)) delete s[k];
+    else if (k === "mon") { if (+el.value) s.mon = +el.value; else delete s.mon; }
     else s[k] = el.value;
-    if (k === "op") { redraw(); return; }   // OBS の手順: シーン名などの欄を出し入れ
+    if (k === "op" || k === "method") { redraw(); return; }   // OBS / ウィンドウ / HTTP の手順: 欄を出し入れ
     markDirty(); renderGrid();
   });
   box.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
@@ -1252,6 +1283,27 @@ function actionHtml(a) {
         `<div class="keyhelp">PC でコピーした文字を新しい順に 20 件まで覚え、端末のボタンに中身を表示します（PC のメモリだけで、ファイルには残しません）。パスワード管理ソフトなど「履歴に残さない」とされたコピーは記録しません。</div>`;
       if (a.n == null) a.n = 1;
       break;
+    case "window": {
+      const op = a.op || "left";
+      act = field("配置", `<select data-a="op">${Object.entries(WIN_OPS).map(([k, v]) => `<option value="${k}" ${op === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
+        (op === "custom" ? field("位置と大きさ（画面に対する %）", `<div class="row">左 <input type="number" data-a="x" min="0" max="100" value="${a.x ?? 0}" style="width:64px"> 上 <input type="number" data-a="y" min="0" max="100" value="${a.y ?? 0}" style="width:64px"> 幅 <input type="number" data-a="w" min="5" max="100" value="${a.w ?? 50}" style="width:64px"> 高さ <input type="number" data-a="h" min="5" max="100" value="${a.h ?? 100}" style="width:64px"></div>`) : "") +
+        (WIN_NOMON.includes(op) ? "" : field("モニター", monSelect(`id="winMon"`, a.mon))) +
+        field("動かすウィンドウ", `<input data-a="app" list="al-win" value="${esc(a.app)}" placeholder="空欄 = 今前面のウィンドウ / プロセス名（例: chrome）">${winLists()}`) +
+        `<div class="keyhelp">位置はタスクバーを除いた画面に対する割合です。アプリを指定すると、前面でなくてもそのアプリの一番手前のウィンドウを動かします（候補は今開いているアプリ）。「複数の手順」に並べると、いくつものアプリを決まった配置に並べられます。管理者として実行中のアプリは動かせません。</div>`;
+      if (!a.op) a.op = "left";
+      break;
+    }
+    case "http": {
+      const m = a.method || "GET";
+      act = field("URL", `<input data-a="url" value="${esc(a.url)}" placeholder="https://…">`) +
+        field("メソッド", `<select data-a="method">${HTTP_METHODS.map(x => `<option ${x === m ? "selected" : ""}>${x}</option>`).join("")}</select>`) +
+        (m !== "GET" ? field("送る内容（本文）", `<textarea data-a="body" rows="3" placeholder='例: {"content":"配信を始めました"}'>${esc(a.body)}</textarea>`) : "") +
+        field("ヘッダー（任意・1 行に 1 つ）", `<textarea data-a="headers" rows="2" placeholder="Authorization: Bearer xxxxx">${esc(a.headers)}</textarea>`) +
+        `<label class="row" style="margin-bottom:8px"><input type="checkbox" data-a="show" ${a.show ? "checked" : ""}> 応答を端末に表示する</label>` +
+        `<div class="keyhelp">IFTTT・Home Assistant・Discord の Webhook などに送れます。本文が <code>{</code> か <code>[</code> で始まると JSON として送ります（ヘッダーの Content-Type で変更可）。失敗すると端末にエラーの内容（例: HTTP 404）が出ます。<br>⚠ トークンなどはこの PC の設定ファイルにそのまま保存され、「書き出し」の zip にも入ります。</div>`;
+      if (!a.method) a.method = "GET";
+      break;
+    }
     case "volume": {
       const dev = a.device || "speaker";
       act = field("対象", `<select data-a="device">${[["speaker", "PC 全体の音量（スピーカー）"], ["mic", "マイクの音量"], ["app", "アプリごとの音量（音量ミキサー）"]].map(([k, v]) => `<option value="${k}" ${dev === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
@@ -1312,8 +1364,9 @@ function bindAction(box, a, setNew, face) {
   box.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = (e) => {
     const k = el.dataset.a;
     a[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
-    if (["args", "target", "launch"].includes(k) && !a[k]) delete a[k];
-    if (k === "op" && el.tagName === "SELECT") { markDirty(); renderGrid(); renderInspector(); return; }   // OBS: シーン名などの欄を出し入れ
+    if (["args", "target", "launch", "app", "body", "headers", "show"].includes(k) && !a[k]) delete a[k];
+    if (a.type === "window" && ["x", "y", "w", "h"].includes(k)) a[k] = Math.max(0, Math.min(100, Math.round(+el.value || 0)));
+    if ((k === "op" || k === "method") && el.tagName === "SELECT") { markDirty(); renderGrid(); renderInspector(); return; }   // OBS / ウィンドウ / HTTP: 欄を出し入れ
     if (k === "device" && a.type === "volume") { if (a.device !== "app") delete a.app; else if (!a.app) a.app = audioApps[0] || "chrome"; markDirty(); renderGrid(); renderInspector(); return; }
     if (k === "level") { a.level = Math.max(0, Math.min(100, Math.round(+el.value || 0))); }
     if (k === "volume") a.volume = Number(el.value);
@@ -1354,6 +1407,9 @@ function bindAction(box, a, setNew, face) {
   const vt = $("volTap");
   if (vt) vt.onchange = () => { if (vt.value) a.level = 30; else delete a.level; markDirty(); renderInspector(); };
   if (a.type === "volume" && !audioApps.length) loadAudioApps();
+  const wm = $("winMon");
+  if (wm) wm.onchange = () => { if (+wm.value) a.mon = +wm.value; else delete a.mon; markDirty(); };
+  if (a.type === "window" || (a.type === "multi" && (a.actions || []).some(s => s && s.type === "window"))) loadWindows();
   const at = $("atype");
   if (at) at.onchange = e => {
     const na = { type: e.target.value }; if (na.type === "multi") na.actions = [];
