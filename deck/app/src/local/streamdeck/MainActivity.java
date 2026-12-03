@@ -331,8 +331,20 @@ public class MainActivity extends Activity {
 
         DeckView(Context c) { super(c); }
 
+        String profileName = null;   // 表示中のプロファイル (配置セット)
+
         void setConfig(JSONObject c) {
+            String np = c.optString("profile", "");
+            boolean switched = profileName != null && !np.equals(profileName);
+            profileName = np;
             cfg = c;
+            if (switched) {
+                // 別のプロファイルに切り替わったら最初のページから
+                page = 0;
+                autoActive = false;
+                candOff = 0;
+                toast("プロファイル: " + np);
+            }
             if (page >= pages().length()) page = 0;
             images.clear();
             JSONArray ps = pages();
@@ -361,7 +373,13 @@ public class MainActivity extends Activity {
         }
 
         // ---- トグル状態 (端末に保存して再起動後も保持) ----
-        int stateOf(int pg, int i) { return getSharedPreferences("toggle", MODE_PRIVATE).getInt(pg + ":" + i, 0); }
+        // トグル状態はプロファイルごとに保存 (メインは以前と同じキー)
+        String stateKey(int pg, int i) {
+            String p = profileName == null || profileName.isEmpty() || profileName.equals("メイン") ? "" : profileName + "/";
+            return p + pg + ":" + i;
+        }
+
+        int stateOf(int pg, int i) { return getSharedPreferences("toggle", MODE_PRIVATE).getInt(stateKey(pg, i), 0); }
 
         void flipState(int pg, int i) {
             JSONObject pgo = pages().optJSONObject(pg);
@@ -374,7 +392,7 @@ public class MainActivity extends Activity {
 
         void setState(int pg, int i, int s) {
             if (stateOf(pg, i) == s) return;
-            getSharedPreferences("toggle", MODE_PRIVATE).edit().putInt(pg + ":" + i, s).apply();
+            getSharedPreferences("toggle", MODE_PRIVATE).edit().putInt(stateKey(pg, i), s).apply();
             invalidate();
         }
 

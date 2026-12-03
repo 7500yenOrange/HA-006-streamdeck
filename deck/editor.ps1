@@ -10,6 +10,17 @@ $HtmlPath = Join-Path $Dir 'editor.html'
 $Origin = "http://localhost:$Port"
 if (-not $Shared) { $Shared = New-DeckShared }   # server.ps1 から起動された時はサーバーと共有される
 
+function Send-Error($ctx, [string]$msg) { Send-Text $ctx (ConvertTo-Json -InputObject @{ error = $msg } -Compress) 'application/json; charset=utf-8' 400 }
+
+# ?profile=名前 のファイル (省略時はメイン)。無ければエラーを返して $null
+function Get-ProfileFile($ctx) {
+    $name = [string](Get-Query $ctx 'profile')
+    if (-not $name) { $name = $script:MainProfile }
+    $f = Get-DeckProfilePath $Dir $name
+    if (-not (Test-DeckProfileName $name) -or -not (Test-Path $f)) { Send-Error $ctx "プロファイル「$name」がありません"; return $null }
+    return $f
+}
+
 # YouTube 拡張機能からの報告: 再生中のタブを 1 つ選び、その状態を保存して、端末からの操作を返す
 function Invoke-YtTick($ctx) {
     $o = $ctx.Request.Headers['Origin']
@@ -82,15 +93,72 @@ function Invoke-EditorRequest($ctx) {
             Send-Text $ctx ([IO.File]::ReadAllText($HtmlPath, [Text.Encoding]::UTF8)) 'text/html; charset=utf-8'
         }
         'GET /api/config' {
-            Send-Text $ctx ([IO.File]::ReadAllText($ConfigPath, [Text.Encoding]::UTF8))
+            $f = Get-ProfileFile $ctx; if (-not $f) { return }
+            Send-Text $ctx ([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8))
         }
         'POST /api/config' {
             if (-not (Test-EditorRequest $ctx)) { return }
+            $f = Get-ProfileFile $ctx; if (-not $f) { return }
             $reader = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
             $body = $reader.ReadToEnd()
             try { $null = $body | ConvertFrom-Json }
             catch { Send-Text $ctx (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress) 'application/json' 400; return }
-            [IO.File]::WriteAllText($ConfigPath, $body, (New-Object Text.UTF8Encoding $false))
+            [IO.File]::WriteAllText($f, $body, (New-Object Text.UTF8Encoding $false))
+            Send-Text $ctx '{"ok":true}'
+        }
+        # ---- プロファイル ----
+        'GET /api/profiles' {
+            $active = if ($Shared.ActiveProfile) { $Shared.ActiveProfile } else { Get-ActiveProfile $Dir }
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ profiles = @(Get-DeckProfiles $Dir); active = $active } -Compress)
+        }
+        'POST /api/profile/create' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $name = [string](Get-Query $ctx 'name'); $from = [string](Get-Query $ctx 'from')
+            if (-not (Test-DeckProfileName $name)) { Send-Error $ctx '名前に使えない文字があります (\ / : * ? " < > | は使えません、40 文字まで)'; return }
+            $dest = Get-DeckProfilePath $Dir $name
+            if (Test-Path $dest) { Send-Error $ctx "「$name」はもうあります"; return }
+            New-Item -ItemType Directory -Force (Join-Path $Dir 'profiles') | Out-Null
+            if ($from) {
+                $src = Get-DeckProfilePath $Dir $from
+                if (-not (Test-Path $src)) { Send-Error $ctx "コピー元「$from」がありません"; return }
+                Copy-Item $src $dest
+            } else {
+                # 空のプロファイル (向き・列・行・画面の設定はメインに合わせる)
+                $main = [IO.File]::ReadAllText((Get-DeckProfilePath $Dir $script:MainProfile), [Text.Encoding]::UTF8) | ConvertFrom-Json
+                $blank = [ordered]@{ orientation = $main.orientation; columns = $main.columns; rows = $main.rows; background = $main.background; pages = @(@{ name = 'main'; buttons = @() }) }
+                if ($main.display) { $blank.display = $main.display }
+                [IO.File]::WriteAllText($dest, (ConvertTo-Json -InputObject $blank -Depth 10), (New-Object Text.UTF8Encoding $false))
+            }
+            Send-Text $ctx '{"ok":true}'
+        }
+        'POST /api/profile/rename' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $name = [string](Get-Query $ctx 'name'); $to = [string](Get-Query $ctx 'to')
+            if ($name -eq $script:MainProfile) { Send-Error $ctx '「メイン」の名前は変えられません'; return }
+            if (-not (Test-DeckProfileName $to)) { Send-Error $ctx '名前に使えない文字があります'; return }
+            $src = Get-DeckProfilePath $Dir $name; $dest = Get-DeckProfilePath $Dir $to
+            if (-not (Test-Path $src)) { Send-Error $ctx "「$name」がありません"; return }
+            if (Test-Path $dest) { Send-Error $ctx "「$to」はもうあります"; return }
+            Move-Item $src $dest
+            if ($Shared.ActiveProfile -eq $name) { Set-ActiveProfile $Dir $to; $Shared.ActiveProfile = $to }
+            Send-Text $ctx '{"ok":true}'
+        }
+        'POST /api/profile/delete' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $name = [string](Get-Query $ctx 'name')
+            if ($name -eq $script:MainProfile) { Send-Error $ctx '「メイン」は削除できません'; return }
+            $f = Get-DeckProfilePath $Dir $name
+            if (-not (Test-DeckProfileName $name) -or -not (Test-Path $f)) { Send-Error $ctx "「$name」がありません"; return }
+            if ($Shared.ActiveProfile -eq $name) { $Shared.ActiveProfile = $script:MainProfile }   # 表示中ならメインに戻す (サーバーが切り替える)
+            Remove-Item $f
+            Send-Text $ctx '{"ok":true}'
+        }
+        'POST /api/profile/activate' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $name = [string](Get-Query $ctx 'name')
+            if (-not (Test-DeckProfileName $name) -or -not (Test-Path (Get-DeckProfilePath $Dir $name))) { Send-Error $ctx "「$name」がありません"; return }
+            $Shared.ActiveProfile = $name   # サーバーが 0.4 秒以内に端末へ反映
+            Set-ActiveProfile $Dir $name
             Send-Text $ctx '{"ok":true}'
         }
         'GET /api/apps' {

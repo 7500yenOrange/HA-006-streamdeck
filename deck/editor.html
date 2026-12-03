@@ -22,6 +22,11 @@
   .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .tab.drop { outline: 2px dashed var(--accent); }
   .pageapps { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; gap: 8px; }
+  .profbar { position: relative; display: flex; align-items: center; gap: 6px; padding-right: 8px; border-right: 1px solid var(--line); }
+  .profbar select { font-weight: 600; max-width: 220px; }
+  .profmenu { position: absolute; top: 100%; left: 0; margin-top: 6px; z-index: 10; display: flex; flex-direction: column; gap: 4px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.2); min-width: 240px; }
+  .profmenu[hidden] { display: none; }
+  .profmenu .btn { text-align: left; }
   .dispset summary { cursor: pointer; font-size: 13px; font-weight: 600; }
   .dispset[open] summary { margin-bottom: 8px; }
   .dispgrid { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; margin-bottom: 6px; }
@@ -106,6 +111,18 @@
 <body>
 <header>
   <h1>Stream Deck エディタ</h1>
+  <div class="profbar" title="プロファイル = 配置セット">
+    <select id="profSel"></select>
+    <button class="btn" id="profMenuBtn" title="プロファイルの追加・名前変更・削除">⋯</button>
+    <div class="profmenu" id="profMenu" hidden>
+      <button class="btn" data-pm="new">＋ 新しいプロファイル（空）</button>
+      <button class="btn" data-pm="copy">＋ このプロファイルをコピー</button>
+      <button class="btn" data-pm="rename">名前を変更</button>
+      <button class="btn danger" data-pm="delete">削除</button>
+    </div>
+    <button class="btn" id="profShow">端末に表示</button>
+    <span id="profNote" class="keyhelp"></span>
+  </div>
   <div class="tabs" id="tabs"></div>
   <button class="btn" id="addPage" title="ページを追加">＋ ページ</button>
   <div class="spacer"></div>
@@ -190,7 +207,7 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", profile: "プロファイル切り替え", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
 const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", obs: "OBS", powershell: "PowerShell" };
 const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, obs: { op: "record" }, powershell: { command: "" } };
@@ -368,8 +385,84 @@ function setBtn(arr, i, b) {
 }
 function markDirty() { dirty = true; $("status").textContent = "未保存の変更あり"; $("status").className = "dirty"; }
 
+// ---- プロファイル (配置セット) ----
+let profiles = ["メイン"], activeProfile = "メイン", profile = null;   // profile = 編集中
+const pq = () => "profile=" + encodeURIComponent(profile);
+async function loadProfiles() {
+  const j = await (await fetch("/api/profiles")).json();
+  profiles = j.profiles; activeProfile = j.active;
+  if (!profile || !profiles.includes(profile)) profile = activeProfile;
+  renderProfiles();
+}
+function renderProfiles() {
+  $("profSel").innerHTML = profiles.map(p => `<option value="${esc(p)}" ${p === profile ? "selected" : ""}>${esc(p)}${p === activeProfile ? "（端末に表示中）" : ""}</option>`).join("");
+  const showing = profile === activeProfile;
+  $("profShow").disabled = showing;
+  $("profShow").textContent = showing ? "端末に表示中" : "端末に表示";
+  $("profNote").textContent = showing ? "" : `端末には「${activeProfile}」を表示中`;
+  document.querySelector('[data-pm="rename"]').disabled = document.querySelector('[data-pm="delete"]').disabled = profile === "メイン";
+}
+async function profApi(path, params) {
+  const q = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+  const r = await fetch(`/api/profile/${path}?${q}`, { method: "POST", headers: { "X-Deck": "1" } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { alert(j.error || "失敗しました"); return false; }
+  return true;
+}
+// すべてのプロファイルの「プロファイル切り替え」ボタンの行き先を from → to に直す
+async function fixProfileRefs(from, to) {
+  const walk = (b) => {
+    let n = 0;
+    for (const a of [b && b.action, b && b.double, b && b.hold, b && b.toggle && b.toggle.action]) if (a && a.type === "profile" && a.name === from) { a.name = to; n++; }
+    return n;
+  };
+  for (const p of profiles) {
+    const q = "profile=" + encodeURIComponent(p);
+    const c = await (await fetch("/api/config?" + q)).json();
+    let n = 0;
+    for (const pg of c.pages || []) for (const b of pg.buttons || []) n += walk(b);
+    if (n) await fetch("/api/config?" + q, { method: "POST", headers: { "Content-Type": "application/json", "X-Deck": "1" }, body: JSON.stringify(c, null, 2) });
+  }
+}
+function leaveOk() { return !dirty || confirm("保存していない変更があります。破棄して切り替えますか？"); }
+async function openProfile(name) { profile = name; pageIdx = 0; sel = null; await load(); }
+
+$("profSel").onchange = async e => {
+  const want = e.target.value;
+  if (!leaveOk()) { e.target.value = profile; return; }
+  await openProfile(want);
+};
+$("profShow").onclick = async () => {
+  if (dirty && confirm("保存していない変更があります。保存してから端末に表示しますか？")) await save();
+  if (await profApi("activate", { name: profile })) { activeProfile = profile; renderProfiles(); $("status").textContent = `「${profile}」を端末に表示しました`; }
+};
+$("profMenuBtn").onclick = () => { $("profMenu").hidden = !$("profMenu").hidden; };
+document.addEventListener("click", e => { if (!e.target.closest(".profbar")) $("profMenu").hidden = true; });
+document.querySelectorAll("[data-pm]").forEach(b => b.onclick = async () => {
+  $("profMenu").hidden = true;
+  const op = b.dataset.pm;
+  if (op === "new" || op === "copy") {
+    if (!leaveOk()) return;
+    const name = prompt(op === "copy" ? `「${profile}」をコピーした新しいプロファイルの名前` : "新しいプロファイルの名前（例: 配信、ゲーム）");
+    if (!name) return;
+    if (await profApi("create", op === "copy" ? { name, from: profile } : { name })) { await loadProfiles(); await openProfile(name); }
+  } else if (op === "rename") {
+    const to = prompt("新しい名前", profile); if (!to || to === profile) return;
+    if (await profApi("rename", { name: profile, to })) {
+      const from = profile;
+      profile = to; await loadProfiles();
+      await fixProfileRefs(from, to);   // このプロファイルへ切り替えるボタンの名前も直す
+      await load();
+    }
+  } else if (op === "delete") {
+    if (!confirm(`プロファイル「${profile}」を削除しますか？（元に戻すには履歴から）`)) return;
+    if (await profApi("delete", { name: profile })) { profile = null; await loadProfiles(); await openProfile(activeProfile); }
+  }
+});
+
 async function load() {
-  cfg = await (await fetch("/api/config")).json();
+  if (!profile) await loadProfiles();
+  cfg = await (await fetch("/api/config?" + pq())).json();
   cfg.columns = cfg.columns || 5; cfg.rows = cfg.rows || 3;
   if (!Array.isArray(cfg.pages) || !cfg.pages.length) cfg.pages = [{ name: "main", buttons: [] }];
   $("status").textContent = "保存済み";
@@ -381,8 +474,8 @@ async function load() {
 }
 
 async function save() {
-  const res = await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json", "X-Deck": "1" }, body: JSON.stringify(cfg, null, 2) });
-  if (res.ok) { dirty = false; $("status").textContent = "保存しました → 端末に反映"; $("status").className = ""; }
+  const res = await fetch("/api/config?" + pq(), { method: "POST", headers: { "Content-Type": "application/json", "X-Deck": "1" }, body: JSON.stringify(cfg, null, 2) });
+  if (res.ok) { dirty = false; $("status").textContent = profile === activeProfile ? "保存しました → 端末に反映" : `保存しました（端末は「${activeProfile}」を表示中）`; $("status").className = ""; }
   else { $("status").textContent = "保存失敗: " + (await res.text()); $("status").className = "dirty"; }
 }
 
@@ -621,7 +714,7 @@ function renderPalette() {
   box.innerHTML = "";
   const list = palMode === "apps"
     ? apps.filter(a => !q || a.name.toLowerCase().includes(q)).map(a => ({ make: appButton(a), img: a.name, name: a.name }))
-    : [...PRESETS, ...obsPresets()].map(p => ({ p, name: ((p.action.type === "obs" ? "OBS: " : "") + (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : ""))).replace(/\n/g, " ") }))
+    : [...PRESETS, ...profiles.filter(p => p !== profile).map(p => ({ label: p, icon: "🗂", color: "#4c1d95", action: { type: "profile", name: p } })), ...obsPresets()].map(p => ({ p, name: ((p.action.type === "obs" ? "OBS: " : "") + (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : ""))).replace(/\n/g, " ") }))
         .filter(({ p, name }) => !q || name.toLowerCase().includes(q) || (p.action.keys || "").includes(q))
         .map(({ p, name }) => ({ make: p, em: p.icon || "⌨", name }));
   for (const it of list.slice(0, 400)) {
@@ -687,6 +780,10 @@ function actionHtml(a) {
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
+    case "profile": act = field("切り替え先のプロファイル", `<select data-a="name">${profiles.map(p => `<option ${p === a.name ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>`) +
+      `<div class="keyhelp">押すと端末の配置がそのプロファイルに切り替わります（最初のページから表示）。戻るボタンは、切り替え先のプロファイルにも置いてください。</div>`;
+      if (!a.name) a.name = profiles[0];
+      break;
     case "obs": act = field("OBS の操作", `<select data-a="op">${Object.entries(OBS_OPS).map(([k, v]) => `<option value="${k}" ${(a.op || "stream") === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
       (a.op === "scene" ? field("シーン名", `<input data-a="scene" list="al-obs-scene" value="${esc(a.scene)}" placeholder="OBS のシーン名">`) : "") +
       (a.op === "mute" ? field("音声の名前", `<input data-a="input" list="al-obs-input" value="${esc(a.input)}" placeholder="例: マイク/AUX">`) : "") +

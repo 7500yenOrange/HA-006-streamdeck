@@ -65,7 +65,7 @@ function Read-DeckConfig {
         $pi++
     }
     [pscustomobject]@{
-        Line  = ($obj | ConvertTo-Json -Depth 20 -Compress)
+        Line  = ($obj | Add-Member -NotePropertyName profile -NotePropertyValue $script:ProfileName -Force -PassThru | ConvertTo-Json -Depth 20 -Compress)
         Obj   = $obj
         Sync  = $sync.ToArray()
         Live  = $live
@@ -242,7 +242,8 @@ function Invoke-DeckLine([string]$line, $writer) {
                     if ($btn.toggle.label) { $lbl = $btn.toggle.label }
                 }
                 Write-Host "[押下] $lbl"
-                if ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
+                if ($act.type -eq 'profile') { Switch-DeckProfile ([string]$act.name) }   # プロファイル切り替え (次のループで新しい配置を送る)
+                elseif ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
                 else { Invoke-DeckAction $act }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
                 if ($btn.sync -or $act.type -in 'mute', 'obs') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer }   # 押した直後に実際の状態を反映
@@ -359,6 +360,26 @@ function Send-YtState($writer) {
     $script:SentYtVer = $ver
 }
 
+# ---------------- プロファイルの切り替え ----------------
+function Switch-DeckProfile([string]$name) {
+    if (-not (Test-DeckProfileName $name) -or -not (Test-Path (Get-DeckProfilePath $Here $name))) { throw "プロファイルが見つかりません: $name" }
+    if ($name -eq $script:ProfileName) { return }
+    $script:ProfileName = $name
+    $script:ConfigPath = Get-DeckProfilePath $Here $name
+    Set-ActiveProfile $Here $name
+    $Shared.ActiveProfile = $name
+    $script:Cfg.Stamp = [DateTime]::MinValue   # 次のループで読み直して端末へ送る
+    Write-Host "[プロファイル] 「$name」に切り替え" -ForegroundColor Cyan
+}
+
+# エディタの「端末に表示」で切り替えられた時
+function Sync-ActiveProfile {
+    $want = $Shared.ActiveProfile
+    if (-not $want -or $want -eq $script:ProfileName) { return }
+    try { Switch-DeckProfile $want }
+    catch { Write-Warning $_.Exception.Message; $Shared.ActiveProfile = $script:ProfileName }
+}
+
 function Connect-DeckClient($client) {
     $client.NoDelay = $true
     $stream = $client.GetStream()
@@ -366,6 +387,7 @@ function Connect-DeckClient($client) {
     $writer = New-Object IO.StreamWriter($stream, $utf8)
     $writer.AutoFlush = $true
     $writer.NewLine = "`n"
+    if ($script:Cfg.Stamp -eq [DateTime]::MinValue) { $script:Cfg = Read-DeckConfig; Update-SmartRules }   # 未接続の間にプロファイルが変わった
     Send-Line $writer ("CONFIG " + $script:Cfg.Line)
 
     $buf = New-Object byte[] 4096
@@ -391,6 +413,7 @@ function Connect-DeckClient($client) {
         }
         if ((Get-Date) -ge $nextSync) {
             $nextSync = (Get-Date).AddMilliseconds(400)
+            Sync-ActiveProfile
             Send-YtState $writer
             Update-YtAuto $writer
             Send-SyncStates $writer
@@ -406,7 +429,9 @@ function Connect-DeckClient($client) {
                 $sentAuto = $sp
             }
         }
-        $stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
+        # 表示中のプロファイルのファイルが一瞬無い時 (名前変更・削除の途中) は、切り替えを待つ
+        $cfgItem = Get-Item -LiteralPath $ConfigPath -ErrorAction SilentlyContinue
+        $stamp = if ($cfgItem) { $cfgItem.LastWriteTimeUtc } else { $script:Cfg.Stamp }
         if ($stamp -ne $script:Cfg.Stamp) {
             Start-Sleep -Milliseconds 150   # 保存途中を読まないよう少し待つ
             try {
@@ -416,11 +441,11 @@ function Connect-DeckClient($client) {
                 $script:SentState = @{}
                 $nextWeather = Get-Date   # 天気の場所が増えていたらすぐ取る
                 Send-Line $writer ("CONFIG " + $script:Cfg.Line)
-                Write-Host '[設定] deck.json を再読み込みしました' -ForegroundColor Cyan
+                Write-Host "[設定] プロファイル「$($script:ProfileName)」を読み込みました" -ForegroundColor Cyan
             } catch {
                 $script:Cfg.Stamp = $stamp
                 $msg = $_.Exception.Message -replace '[\r\n]+', ' '
-                Write-Warning "deck.json の読み込みに失敗: $msg"
+                Write-Warning "プロファイル「$($script:ProfileName)」の読み込みに失敗: $msg"
                 Send-Line $writer "MSG 設定エラー: $msg"
             }
         }
@@ -482,12 +507,18 @@ $Adb = Find-Adb
 if (-not $Adb) { Write-Warning 'adb が見つかりません。Android SDK platform-tools をインストールしてください。' }
 else { Write-Host "adb: $Adb" }
 
+# 前回端末に表示していたプロファイルから始める
+$script:ProfileName = Get-ActiveProfile $Here
+$script:ConfigPath = Get-DeckProfilePath $Here $script:ProfileName
+Write-Host "プロファイル: $($script:ProfileName)"
+
 try { $script:Cfg = Read-DeckConfig; Update-SmartRules }
-catch { Write-Error "deck.json を読めません: $($_.Exception.Message)"; exit 1 }
+catch { Write-Error "$(Split-Path $script:ConfigPath -Leaf) を読めません: $($_.Exception.Message)"; exit 1 }
 
 # ボタン配置エディタ (ブラウザ用) を別スレッドで起動
 $EditorPort = $Port + 1
 $Shared = New-DeckShared   # エディタ/YouTube 拡張のスレッドと共有
+$Shared.ActiveProfile = $script:ProfileName
 Start-DeckObs              # OBS との接続 (OBS が動いていなければ 3 秒ごとに再挑戦)
 $edRs = [runspacefactory]::CreateRunspace()
 $edRs.ApartmentState = 'STA'
@@ -505,12 +536,12 @@ if ($edHandle.IsCompleted) {
 }
 
 Write-Host "Stream Deck サーバー起動 (127.0.0.1:$Port)。Ctrl+C で終了。" -ForegroundColor Cyan
-Write-Host "ボタンは deck.json を編集・保存すると即反映されます。"
+Write-Host "ボタンはエディタで保存すると即反映されます。"
 
 $nextSync = [DateTime]::MinValue
 try {
     while ($true) {
-        if ((Get-Date) -ge $nextSync) { Sync-Device; $nextSync = (Get-Date).AddSeconds(3) }
+        if ((Get-Date) -ge $nextSync) { Sync-Device; Sync-ActiveProfile; $nextSync = (Get-Date).AddSeconds(3) }
         if (-not $listener.Pending()) { Start-Sleep -Milliseconds 200; continue }
         $client = $listener.AcceptTcpClient()
         try { Connect-DeckClient $client }

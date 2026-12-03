@@ -443,6 +443,37 @@ function Start-DeckObs {
     [DeckObs]::Start("ws://127.0.0.1:$port", $pw)
 }
 
+# ---------------- プロファイル (配置セット) ----------------
+# 「メイン」= deck.json、ほかは profiles\<名前>.json。端末に表示中の名前は active-profile.txt に保存
+$script:MainProfile = 'メイン'
+
+function Test-DeckProfileName([string]$n) {
+    return [bool]($n -and $n.Length -le 40 -and $n -notmatch '[\\/:*?"<>|\r\n\t]' -and $n.Trim() -eq $n -and $n -notin '.', '..')
+}
+
+function Get-DeckProfilePath([string]$dir, [string]$name) {
+    if (-not $name -or $name -eq $script:MainProfile) { return Join-Path $dir 'deck.json' }
+    return Join-Path (Join-Path $dir 'profiles') "$name.json"
+}
+
+function Get-DeckProfiles([string]$dir) {
+    $others = @(Get-ChildItem (Join-Path $dir 'profiles') -Filter *.json -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.BaseName })
+    return @($script:MainProfile) + $others
+}
+
+function Get-ActiveProfile([string]$dir) {
+    $f = Join-Path $dir 'active-profile.txt'
+    if (Test-Path $f) {
+        $n = ([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8)).Trim()
+        if ((Test-DeckProfileName $n) -and (Test-Path (Get-DeckProfilePath $dir $n))) { return $n }
+    }
+    return $script:MainProfile
+}
+
+function Set-ActiveProfile([string]$dir, [string]$name) {
+    [IO.File]::WriteAllText((Join-Path $dir 'active-profile.txt'), $name, (New-Object Text.UTF8Encoding $false))
+}
+
 # server.ps1 (端末とのやり取り) と editor.ps1 (HTTP / YouTube 拡張) で共有するデータ
 function New-DeckShared {
     [hashtable]::Synchronized(@{
@@ -454,6 +485,7 @@ function New-DeckShared {
             YtTab    = $null
             YtSeen   = [DateTime]::MinValue
             YtPaused = $true
+            ActiveProfile = $null                        # 端末に表示するプロファイル (エディタから切り替え)
         })
 }
 
@@ -529,6 +561,7 @@ function Invoke-DeckAction($a) {
             Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
         }
         'none' { }   # 何もしない (ライブ表示だけのボタンなど)
+        'profile' { throw 'プロファイルの切り替えは、複数の手順の中では使えません' }   # 通常はサーバーが直接処理する
         'obs' {
             # OBS: op = stream (配信) / record (録画) / pause (録画の一時停止) / scene (シーン切替) / mute (音声のミュート)
             $arg = switch ([string]$a.op) { 'scene' { [string]$a.scene } 'mute' { [string]$a.input } default { '' } }

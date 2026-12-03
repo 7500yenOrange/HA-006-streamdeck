@@ -3,8 +3,9 @@ deck/StreamDeck.apk
 deck/StreamDeck.apk.idsig
 deck/build/
 
-# 実行時のログ
+# 実行時のログ・状態
 deck/server.log
+deck/active-profile.txt
 
 # アプリの署名鍵 (秘密の鍵なので履歴に入れない。控えは %LOCALAPPDATA%\HA006Deck\debug.keystore)
 deck/app/debug.keystore
