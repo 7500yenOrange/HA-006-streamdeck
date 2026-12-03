@@ -228,6 +228,9 @@ const PRESETS = [
   { label: "音量 ＋", icon: "🔊", color: "#059669", action: { type: "keys", keys: "volume_up" } },
   { label: "ミュート", icon: "🔇", color: "#b91c1c", action: { type: "keys", keys: "volume_mute" } },
   { label: "ミュート", icon: "🔊", color: "#374151", action: { type: "mute", device: "speaker" }, toggle: { label: "ミュート中", icon: "🔇", color: "#b91c1c" } },
+  { label: "", color: "#1e293b", action: { type: "volume", device: "speaker" }, _name: "音量スライダー" },
+  { label: "", color: "#1e293b", action: { type: "volume", device: "mic" }, _name: "マイク音量スライダー" },
+  { label: "", color: "#1e293b", action: { type: "volume", device: "app", app: "chrome" }, _name: "アプリの音量スライダー" },
   { label: "マイク ON", icon: "🎤", color: "#065f46", action: { type: "mute", device: "mic" }, toggle: { label: "マイク OFF", icon: "🔕", color: "#b91c1c" } },
   { label: "コピー", icon: "📋", color: "#374151", action: { type: "keys", keys: "ctrl+c" } },
   { label: "貼り付け", icon: "📄", color: "#374151", action: { type: "keys", keys: "ctrl+v" } },
@@ -255,7 +258,7 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", volume: "音量スライダー (全体 / マイク / アプリ別)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
 const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", obs: "OBS", powershell: "PowerShell" };
 const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, obs: { op: "record" }, powershell: { command: "" } };
@@ -289,6 +292,12 @@ async function addSoundFile() {
 const fmtSec = s => s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 // ---- OBS ----
+let audioApps = [], audioAppsLoaded = false;   // 音声を使っているアプリ (音量スライダーの候補)
+async function loadAudioApps() {
+  if (audioAppsLoaded) return; audioAppsLoaded = true;
+  try { audioApps = await (await fetch("/api/audioapps")).json(); } catch { }
+  const dl = $("al-audio"); if (dl) dl.innerHTML = audioApps.map(n => `<option value="${esc(n)}">`).join("");
+}
 let obs = { connected: false, scenes: [], inputs: [] };
 const OBS_OPS = { stream: "配信の開始 / 停止", record: "録画の開始 / 停止", pause: "録画の一時停止 / 再開", scene: "シーンを切り替え", mute: "音声のミュート切り替え" };
 async function loadObs() { try { obs = await (await fetch("/api/obs")).json(); } catch { } }
@@ -807,6 +816,11 @@ function renderGrid() {
       if (b.action && b.action.type === "timer") {
         // タイマーの見本 (端末では数える)
         h += `<div class="live-main">${fmtSec(b.action.sec ?? 180)}</div><div class="lbl">${esc(f.label || "タップで開始")}</div><div class="live-bar"><span style="width:100%;background:#9ca3af"></span></div>`;
+      } else if (b.action && b.action.type === "volume") {
+        // 音量スライダーの見本 (端末では今の音量を塗りつぶし)
+        const a = b.action, sub = f.label || (a.device === "mic" ? "マイク" : a.device === "app" ? (a.app || "アプリ") : "音量");
+        c.style.backgroundImage = `linear-gradient(to top, rgba(96,165,250,.4) 50%, transparent 50%)`;
+        h += `<div class="klg" style="left:auto;right:8%">↕</div><div class="live-main">50%</div><div class="lbl">${esc(sub)}</div>`;
       } else if (f.live) {
         // ライブ表示の見本 (端末では実際の値)
         const s = liveSample(f.live, b);
@@ -1112,6 +1126,15 @@ function actionHtml(a) {
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
+    case "volume": {
+      const dev = a.device || "speaker";
+      act = field("対象", `<select data-a="device">${[["speaker", "PC 全体の音量（スピーカー）"], ["mic", "マイクの音量"], ["app", "アプリごとの音量（音量ミキサー）"]].map(([k, v]) => `<option value="${k}" ${dev === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
+        (dev === "app" ? field("アプリ（プロセス名）", `<input data-a="app" list="al-audio" value="${esc(a.app)}" placeholder="例: chrome / Spotify / Discord"><datalist id="al-audio">${audioApps.map(n => `<option value="${esc(n)}">`).join("")}</datalist>`) +
+          `<div class="keyhelp">候補は今 PC で音声を使っているアプリです（一度も音を出していないアプリは調整できません）。</div>` : "") +
+        field("タップした時", `<div class="row"><select id="volTap"><option value="">ミュートの切り替え</option><option value="set" ${a.level != null ? "selected" : ""}>決まった音量にする</option></select>${a.level != null ? `<input type="number" data-a="level" min="0" max="100" value="${a.level}" style="width:80px"> %` : ""}</div>`) +
+        `<div class="keyhelp">端末でボタンを<b>上下にドラッグ</b>すると音量が変わります（ボタン約 1 個分の高さで 0〜100%）。ボタンには今の音量が塗りつぶしで表示され、PC 側で変えても追従します。</div>`;
+      break;
+    }
     case "folder": {
       const fb = btns()[sel];
       if (fb && !fb.folder) fb.folder = { buttons: [] };
@@ -1165,6 +1188,8 @@ function bindAction(box, a, setNew, face) {
     a[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     if (["args", "target", "launch"].includes(k) && !a[k]) delete a[k];
     if (k === "op" && el.tagName === "SELECT") { markDirty(); renderGrid(); renderInspector(); return; }   // OBS: シーン名などの欄を出し入れ
+    if (k === "device" && a.type === "volume") { if (a.device !== "app") delete a.app; else if (!a.app) a.app = audioApps[0] || "chrome"; markDirty(); renderGrid(); renderInspector(); return; }
+    if (k === "level") { a.level = Math.max(0, Math.min(100, Math.round(+el.value || 0))); }
     if (k === "volume") a.volume = Number(el.value);
     if (k === "stop") { if (!el.checked) delete a.stop; markDirty(); renderInspector(); return; }
     if (k === "sound" && !el.value) delete a.sound;
@@ -1197,6 +1222,9 @@ function bindAction(box, a, setNew, face) {
     a.sec = Math.max(1, (Math.max(0, +tm.value || 0)) * 60 + Math.min(59, Math.max(0, +ts.value || 0)));
     markDirty(); renderGrid();
   };
+  const vt = $("volTap");
+  if (vt) vt.onchange = () => { if (vt.value) a.level = 30; else delete a.level; markDirty(); renderInspector(); };
+  if (a.type === "volume" && !audioApps.length) loadAudioApps();
   const at = $("atype");
   if (at) at.onchange = e => {
     const na = { type: e.target.value }; if (na.type === "multi") na.actions = [];

@@ -147,6 +147,86 @@ public static class DeckAudio {
     }
     public static bool GetMute(string device) { bool m; Marshal.ThrowExceptionForHR(Endpoint(device).GetMute(out m)); return m; }
     public static void SetMute(string device, bool mute) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMute(mute, IntPtr.Zero)); }
+    // 音量 0〜100
+    public static int GetVol(string device) { float f; Marshal.ThrowExceptionForHR(Endpoint(device).GetMasterVolumeLevelScalar(out f)); return (int)Math.Round(f * 100); }
+    public static void SetVol(string device, int v) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, v)) / 100f, IntPtr.Zero)); }
+
+    // ---- アプリごとの音量 (音量ミキサーと同じ。プロセス名で探す。音を出したことがないアプリは対象なし) ----
+    // 既定のスピーカーの音声セッション (pid, セッション)
+    static List<KeyValuePair<uint, IAudioSessionControl2>> Sessions() {
+        var res = new List<KeyValuePair<uint, IAudioSessionControl2>>();
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        IMMDevice d;
+        if (en.GetDefaultAudioEndpoint(0, 1, out d) != 0 || d == null) return res;
+        var iid = typeof(IAudioSessionManager2).GUID;
+        object o;
+        Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23, IntPtr.Zero, out o));
+        IAudioSessionEnumerator se;
+        Marshal.ThrowExceptionForHR(((IAudioSessionManager2)o).GetSessionEnumerator(out se));
+        int n; se.GetCount(out n);
+        for (int i = 0; i < n; i++) {
+            IAudioSessionControl2 c;
+            if (se.GetSession(i, out c) != 0 || c == null) continue;
+            uint pid; c.GetProcessId(out pid);
+            if (pid != 0) res.Add(new KeyValuePair<uint, IAudioSessionControl2>(pid, c));
+        }
+        return res;
+    }
+    static List<ISimpleAudioVolume> AppSessions(string proc) {
+        var pids = new HashSet<uint>();
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName(proc)) { pids.Add((uint)p.Id); p.Dispose(); }
+        var res = new List<ISimpleAudioVolume>();
+        if (pids.Count == 0) return res;
+        foreach (var kv in Sessions()) if (pids.Contains(kv.Key)) res.Add((ISimpleAudioVolume)kv.Value);
+        return res;
+    }
+    // 音声のあるアプリのプロセス名 (エディタの候補用)
+    public static string[] AppNames() {
+        var set = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in Sessions()) {
+            try { using (var p = System.Diagnostics.Process.GetProcessById((int)kv.Key)) set.Add(p.ProcessName); } catch { }
+        }
+        var a = new string[set.Count]; set.CopyTo(a); return a;
+    }
+    // 音量 0〜100。そのアプリの音声が無ければ -1
+    public static int GetAppVol(string proc) {
+        int best = -1;
+        foreach (var s in AppSessions(proc)) { float f; if (s.GetMasterVolume(out f) == 0) best = Math.Max(best, (int)Math.Round(f * 100)); }
+        return best;
+    }
+    public static bool GetAppMute(string proc) {
+        foreach (var s in AppSessions(proc)) { bool m; if (s.GetMute(out m) == 0 && !m) return false; }
+        return true;
+    }
+    // 対象の音声があれば true
+    public static bool SetAppVol(string proc, int v) {
+        var l = AppSessions(proc); var g = Guid.Empty;
+        foreach (var s in l) s.SetMasterVolume(Math.Max(0, Math.Min(100, v)) / 100f, ref g);
+        return l.Count > 0;
+    }
+    public static bool SetAppMute(string proc, bool mute) {
+        var l = AppSessions(proc); var g = Guid.Empty;
+        foreach (var s in l) s.SetMute(mute, ref g);
+        return l.Count > 0;
+    }
+}
+[ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionManager2 {
+    int GetAudioSessionControl(IntPtr g, int f, out IntPtr c); int GetSimpleAudioVolume(IntPtr g, int f, out IntPtr v);
+    int GetSessionEnumerator(out IAudioSessionEnumerator e);
+}
+[ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionEnumerator { int GetCount(out int n); int GetSession(int i, out IAudioSessionControl2 s); }
+[ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionControl2 {
+    int GetState(out int s); int GetDisplayName(out IntPtr n); int SetDisplayName(IntPtr n, IntPtr g); int GetIconPath(out IntPtr p); int SetIconPath(IntPtr p, IntPtr g);
+    int GetGroupingParam(out Guid g); int SetGroupingParam(ref Guid g, IntPtr c); int RegisterAudioSessionNotification(IntPtr n); int UnregisterAudioSessionNotification(IntPtr n);
+    int GetSessionIdentifier(out IntPtr s); int GetSessionInstanceIdentifier(out IntPtr s); int GetProcessId(out uint pid);
+}
+[ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISimpleAudioVolume {
+    int SetMasterVolume(float v, ref Guid ctx); int GetMasterVolume(out float v);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid ctx); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m);
 }
 
 // OBS Studio との連携 (OBS 内蔵の obs-websocket v5 に接続。切れたら 3 秒ごとに再接続)
@@ -850,6 +930,25 @@ function Enter-TargetApp([string]$t, [bool]$launch) {
     Start-Sleep -Milliseconds 120
 }
 
+# ---- 音量 (action.type = volume。device: speaker (既定) / mic / app、app: プロセス名) ----
+function Get-DeckVolume($a) {
+    if ($a.device -eq 'app') {
+        $n = ([string]$a.app) -replace '\.exe$', ''
+        $v = [DeckAudio]::GetAppVol($n)
+        return @{ Level = $v; Mute = ($v -ge 0 -and [DeckAudio]::GetAppMute($n)) }
+    }
+    $d = if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }
+    return @{ Level = [DeckAudio]::GetVol($d); Mute = [DeckAudio]::GetMute($d) }
+}
+function Set-DeckVolume($a, [int]$level) {
+    if ($a.device -eq 'app') { [void][DeckAudio]::SetAppVol((([string]$a.app) -replace '\.exe$', ''), $level); return }
+    [DeckAudio]::SetVol($(if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }), $level)
+}
+function Set-DeckMute($a, [bool]$mute) {
+    if ($a.device -eq 'app') { [void][DeckAudio]::SetAppMute((([string]$a.app) -replace '\.exe$', ''), $mute); return }
+    [DeckAudio]::SetMute($(if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }), $mute)
+}
+
 function Invoke-DeckAction($a) {
     if ($null -eq $a) { throw 'action がありません' }
     if ($a.target -and $a.type -in 'keys', 'text') { Enter-TargetApp ([string]$a.target) ([bool]$a.launch) }
@@ -875,6 +974,15 @@ function Invoke-DeckAction($a) {
         'powershell' {
             $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string]$a.command))
             Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
+        }
+        'volume' {
+            # 音量スライダー: 端末でドラッグ = 音量 (VOL)、タップ = ミュート切り替え。level があればその音量にする
+            if ($null -ne $a.level -and "$($a.level)" -ne '') { Set-DeckVolume $a ([int]$a.level) }
+            else {
+                $st = Get-DeckVolume $a
+                if ($st.Level -lt 0) { throw "$($a.app) の音声がありません (音を出したことがあるアプリだけ調整できます)" }
+                Set-DeckMute $a (-not $st.Mute)
+            }
         }
         'none' { }   # 何もしない (ライブ表示だけのボタンなど)
         'sound' {

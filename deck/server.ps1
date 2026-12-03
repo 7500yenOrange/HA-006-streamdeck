@@ -47,6 +47,10 @@ function Initialize-DeckButtons($list, [int]$pi, [string]$path) {
             $btn | Add-Member -NotePropertyName sync -NotePropertyValue $src -Force
             [void]$script:RcSync.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Source = $src })
         }
+        # 音量スライダー: 今の音量を端末へ送る
+        if ($btn.action.type -eq 'volume') {
+            [void]$script:RcVol.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Act = $btn.action })
+        }
         # 起動中の印を付けるアプリボタン (running: false で付けない)
         if ($btn.running -ne $false) {
             $rp = Get-ActionProcess $btn
@@ -92,6 +96,7 @@ function Read-DeckConfig {
     $script:StartApps = $null
     $script:RcSync = New-Object System.Collections.ArrayList
     $script:RcRun = New-Object System.Collections.ArrayList
+    $script:RcVol = New-Object System.Collections.ArrayList
     $script:RcLive = $false
     $script:RcWlocs = @{}
     $pi = 0
@@ -104,6 +109,7 @@ function Read-DeckConfig {
         Obj   = $obj
         Sync  = $script:RcSync.ToArray()
         Run   = $script:RcRun.ToArray()
+        Vol   = $script:RcVol.ToArray()
         Live  = $script:RcLive
         WeatherLocs = $script:RcWlocs
         Stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
@@ -307,6 +313,18 @@ function Invoke-DeckLine([string]$line, $writer) {
             $Shared.YtCmds.Enqueue($c)
             Write-Host "[YouTube] $c"
         }
+        'VOL' {
+            # 音量スライダーのドラッグ: "VOL ページ 番号 音量 [フォルダの位置]" (ドラッグ中は何度も届く)
+            try {
+                $btn = Resolve-DeckButton ([int]$parts[1]) $(if ($parts.Length -gt 4) { $parts[4] } else { '' }) ([int]$parts[2])
+                if ($btn.action.type -eq 'volume') {
+                    $lv = [Math]::Max(0, [Math]::Min(100, [int]$parts[3]))
+                    Set-DeckVolume $btn.action $lv
+                    # 動かしたらミュートは解除 (Windows の音量つまみと同じ)
+                    if ($lv -gt 0 -and (Get-DeckVolume $btn.action).Mute) { Set-DeckMute $btn.action $false }
+                }
+            } catch { Write-Warning "[音量] $($_.Exception.Message)" }
+        }
         'PRESS' {
             # "PRESS ページ 番号 トグル状態 種類 [フォルダの位置]"
             $p = [int]$parts[1]; $b = [int]$parts[2]
@@ -339,7 +357,7 @@ function Invoke-DeckLine([string]$line, $writer) {
                 else { Invoke-DeckAction $act }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
                 Add-DeckUsage $useProfile $p $usePage $usePath $b ([string]$btn.label) $kind $true
-                if ($btn.sync -or $act.type -in 'mute', 'obs') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer }   # 押した直後に実際の状態を反映
+                if ($btn.sync -or $act.type -in 'mute', 'obs', 'volume') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer; Send-VolStates $writer }   # 押した直後に実際の状態を反映
             } catch {
                 $msg = $_.Exception.Message -replace '[\r\n]+', ' '
                 Write-Warning "[$($btn.label)] $msg"
@@ -526,6 +544,24 @@ function Send-RunStates($writer) {
     foreach ($p in $procs) { $p.Dispose() }
 }
 
+# 音量スライダーの今の値: 変わったものだけ "VOLS page index 音量(0〜100, -1 = 音声なし) ミュート(0|1) [フォルダの位置]"
+function Send-VolStates($writer) {
+    $cache = @{}
+    foreach ($v in @($script:Cfg.Vol)) {
+        $src = "$($v.Act.device)|$($v.Act.app)"
+        if (-not $cache.ContainsKey($src)) {
+            try { $st = Get-DeckVolume $v.Act; $cache[$src] = "$($st.Level) $([int][bool]$st.Mute)" } catch { $cache[$src] = $null }
+        }
+        $val = $cache[$src]
+        if ($null -eq $val) { continue }
+        $key = "$($v.Page):$($v.Path):$($v.Index)"
+        if ($script:SentVol[$key] -ne $val) {
+            Send-Line $writer ("VOLS $($v.Page) $($v.Index) $val" + $(if ($v.Path) { " $($v.Path)" } else { '' }))
+            $script:SentVol[$key] = $val
+        }
+    }
+}
+
 # YouTube の再生状態とサムネイルを端末へ (変わった時だけ)
 function Send-YtState($writer) {
     $alive = $Shared.YtJson -and (([DateTime]::UtcNow - $Shared.YtSeen).TotalSeconds -lt 6)
@@ -581,6 +617,7 @@ function Connect-DeckClient($client) {
     $nextProfRules = Get-Date
     $script:SentState = @{}
     $script:SentRun = @{}
+    $script:SentVol = @{}
     $script:SentYtVer = -2
     $script:SentThumbs = New-Object 'System.Collections.Generic.HashSet[string]'
     # 接続した時点ですでに再生中なら切り替えない (サーバー再起動のたびにページが飛ばないように)
@@ -604,6 +641,7 @@ function Connect-DeckClient($client) {
             Send-YtState $writer
             Update-YtAuto $writer
             Send-SyncStates $writer
+            Send-VolStates $writer
             Receive-DeckJobs $writer
             if ((Get-Date) -ge $nextUsageSave) { $nextUsageSave = (Get-Date).AddSeconds(5); Save-DeckUsage }
         }
@@ -631,6 +669,7 @@ function Connect-DeckClient($client) {
                 $sentAuto = -2
                 $script:SentState = @{}
                 $script:SentRun = @{}
+                $script:SentVol = @{}
                 $nextWeather = Get-Date   # 天気の場所が増えていたらすぐ取る
                 Send-Line $writer ("CONFIG " + $script:Cfg.Line)
                 Write-Host "[設定] プロファイル「$($script:ProfileName)」を読み込みました" -ForegroundColor Cyan

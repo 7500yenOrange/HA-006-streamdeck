@@ -218,6 +218,11 @@ function Invoke-EditorRequest($ctx) {
             [IO.File]::WriteAllText((Join-Path $Dir 'usage.json'), '{"counts":{},"recent":[]}', (New-Object Text.UTF8Encoding $false))
             Send-Text $ctx '{"ok":true}'
         }
+        'GET /api/audioapps' {
+            # 音声を使っているアプリのプロセス名 (音量スライダーの候補)
+            $names = @(); try { $names = @([DeckAudio]::AppNames()) } catch { }
+            Send-Text $ctx (ConvertTo-Json -InputObject $names -Compress)
+        }
         'GET /api/sounds' { Send-Text $ctx (ConvertTo-Json -InputObject (Get-DeckSounds) -Compress) }
         'POST /api/sound' {
             # 自分の効果音を追加 (deck\sounds に保存)

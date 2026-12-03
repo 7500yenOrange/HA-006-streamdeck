@@ -203,6 +203,11 @@ public class MainActivity extends Activity {
                     String[] p = arg.split(" ");
                     try { deck.setRunning(Integer.parseInt(p[0]), p.length > 3 ? p[3] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
                     catch (Exception ignored) { }
+                } else if (cmd.equals("VOLS")) {
+                    // "VOLS ページ 番号 音量 ミュート [フォルダの位置]": 音量スライダーの今の値
+                    String[] p = arg.split(" ");
+                    try { deck.setVol(Integer.parseInt(p[0]), p.length > 4 ? p[4] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2]), "1".equals(p[3])); }
+                    catch (Exception ignored) { }
                 } else if (cmd.equals("AUTO")) {
                     try {
                         int n = Integer.parseInt(arg.trim());
@@ -347,7 +352,8 @@ public class MainActivity extends Activity {
             boolean switched = profileName != null && !np.equals(profileName);
             profileName = np;
             cfg = c;
-            running.clear();   // 起動中の印は PC が送り直す
+            running.clear();   // 起動中の印・音量は PC が送り直す
+            vols.clear();
             if (switched) {
                 // 別のプロファイルに切り替わったら最初のページから
                 page = 0;
@@ -488,6 +494,69 @@ public class MainActivity extends Activity {
             if (old == null || old != s) invalidate();
         }
 
+        // ---- 音量スライダー ("action": { "type": "volume" }) ----
+        final HashMap<String, int[]> vols = new HashMap<String, int[]>();   // addr → { 音量 (-1 = 音声なし), ミュート }
+        int volCell = -1, volStart;       // ドラッグ中のボタンと、始めた時の音量
+        boolean volDrag;
+        long volSentAt, volHoldUntil;     // ドラッグ中〜直後は PC からの値で表示を戻さない
+        int volSentLv = -1;
+
+        boolean isVol(JSONObject b) {
+            JSONObject a = b == null ? null : b.optJSONObject("action");
+            return a != null && "volume".equals(a.optString("type"));
+        }
+
+        void setVol(int pg, String path, int i, int lv, boolean mute) {
+            String k = addr(pg, path, i);
+            if (SystemClock.uptimeMillis() < volHoldUntil && volKey != null && volKey.equals(k)) return;
+            vols.put(k, new int[] { lv, mute ? 1 : 0 });
+            invalidate();
+        }
+        String volKey;
+
+        void sendVol(int lv, boolean force) {
+            long now = SystemClock.uptimeMillis();
+            if (lv == volSentLv || (!force && now - volSentAt < 60)) return;
+            volSentAt = now;
+            volSentLv = lv;
+            String path = pathStr();
+            send("VOL " + page + " " + volCell + " " + lv + (path.isEmpty() ? "" : " " + path));
+        }
+
+        void drawVol(Canvas cv, JSONObject b, int i, String label, float m, float rad) {
+            int[] v = vols.get(addr(page, pathStr(), i));
+            int lv = v == null ? -1 : v[0];
+            boolean mute = v != null && v[1] == 1;
+            JSONObject a = b.optJSONObject("action");
+            String dev = a == null ? "" : a.optString("device", "");
+            if (lv >= 0) {
+                // 下から音量の分だけ塗る (スライダー)
+                cv.save();
+                cv.clipRect(r.left, r.bottom - r.height() * lv / 100f, r.right, r.bottom);
+                p.setColor(mute ? 0x33FFFFFF : 0x6660A5FA);
+                cv.drawRoundRect(r, rad, rad, p);
+                cv.restore();
+            }
+            String main = lv < 0 ? "--" : (mute ? "🔇 " : "") + lv + "%";
+            String sub = label != null && !label.isEmpty() ? label
+                    : dev.equals("mic") ? "マイク" : dev.equals("app") ? a.optString("app", "アプリ") : "音量";
+            if (lv < 0 && dev.equals("app")) sub = sub + "\n(音声なし)";
+            float cx = r.centerX();
+            p.setColor(mute ? 0xFF9CA3AF : Color.WHITE);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setFakeBoldText(true);
+            p.setTextSize(fit(main, r.width() * 0.88f, r.height() * 0.30f));
+            drawLines(cv, main, cx, r.top + r.height() * 0.42f);
+            p.setFakeBoldText(false);
+            p.setColor(0xCCFFFFFF);
+            p.setTextSize(fit(sub, r.width() * 0.9f, r.height() * 0.15f));
+            drawLines(cv, sub, cx, r.top + r.height() * 0.72f);
+            // 右端の小さな ↕ (ドラッグできる目印)
+            p.setColor(0x88FFFFFF);
+            p.setTextSize(m * 0.12f);
+            cv.drawText("↕", r.right - m * 0.1f, r.top + m * 0.16f, p);
+        }
+
         void setStateAt(int pg, String path, int i, int s) {
             String k = stateKeyAt(pg, path, i);
             SharedPreferences sp = getSharedPreferences("toggle", MODE_PRIVATE);
@@ -625,6 +694,7 @@ public class MainActivity extends Activity {
 
                 p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));
                 if (isTimer(b)) { drawTimer(cv, i, b, str(b, t, "label"), m, rad); continue; }
+                if (isVol(b)) { drawVol(cv, b, i, str(b, t, "label"), m, rad); continue; }
                 String liveKind = str(b, t, "live");
                 if (liveKind != null && !liveKind.isEmpty()) {
                     drawLive(cv, liveKind, t != null && t.has("live") ? t : b, str(b, t, "label"), m);
@@ -1310,14 +1380,44 @@ public class MainActivity extends Activity {
                     removeCallbacks(holdRun);
                     JSONObject hb = isNav ? null : buttons().optJSONObject(c);
                     if (hb != null && (hb.optJSONObject("hold") != null || isTimer(hb))) { holdCell = c; postDelayed(holdRun, 500); }   // タイマーは長押しでリセット
+                    // 音量スライダー: 上下にドラッグで音量 (タップはミュート切り替え)
+                    volCell = -1; volDrag = false;
+                    if (!isNav && isVol(hb)) {
+                        int[] v = vols.get(addr(page, pathStr(), c));
+                        if (v != null && v[0] >= 0) { volCell = c; volStart = v[0]; volKey = addr(page, pathStr(), c); volSentLv = -1; }
+                    }
                     invalidate();
                     return true;
                 }
                 case MotionEvent.ACTION_MOVE:
+                    if (volCell >= 0) {
+                        float h = getHeight() / (float) rows, dy = downY - e.getY();
+                        if (!volDrag && Math.abs(dy) > h * 0.12f) { volDrag = true; removeCallbacks(holdRun); secondTap = false; }
+                        if (volDrag) {
+                            // ボタンの高さ 1.2 個分で 0〜100%
+                            int lv = Math.max(0, Math.min(100, Math.round(volStart + dy / (h * 1.2f) * 100)));
+                            vols.put(volKey, new int[] { lv, 0 });
+                            volHoldUntil = SystemClock.uptimeMillis() + 800;
+                            sendVol(lv, lv == 0 || lv == 100);
+                            pressed = volCell;
+                            invalidate();
+                            return true;
+                        }
+                    }
                     if (pressed >= 0 && cellAt(e.getX(), e.getY()) != pressed) { pressed = -1; removeCallbacks(holdRun); invalidate(); }
                     return true;
                 case MotionEvent.ACTION_UP: {
                     removeCallbacks(holdRun);
+                    if (volCell >= 0 && volDrag) {
+                        int[] v = vols.get(volKey);
+                        if (v != null) sendVol(v[0], true);
+                        volHoldUntil = SystemClock.uptimeMillis() + 800;
+                        volCell = -1; volDrag = false;
+                        pressed = -1;
+                        invalidate();
+                        return true;
+                    }
+                    volCell = -1;
                     int i = pressed;
                     pressed = -1;
                     invalidate();
@@ -1339,6 +1439,7 @@ public class MainActivity extends Activity {
                 }
                 case MotionEvent.ACTION_CANCEL:
                     removeCallbacks(holdRun);
+                    volCell = -1; volDrag = false;
                     pressed = -1;
                     invalidate();
                     return true;
