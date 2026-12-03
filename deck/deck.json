@@ -463,6 +463,47 @@
           "action": {
             "type": "none"
           }
+        },
+        {
+          "label": "シーン",
+          "icon": "🎥",
+          "color": "#1f2937",
+          "action": {
+            "type": "obs",
+            "op": "scene",
+            "scene": "シーン"
+          },
+          "toggle": {
+            "color": "#2563eb"
+          }
+        },
+        {
+          "label": "Switch",
+          "icon": "🎥",
+          "color": "#1f2937",
+          "action": {
+            "type": "obs",
+            "op": "scene",
+            "scene": "Switch"
+          },
+          "toggle": {
+            "color": "#2563eb"
+          }
+        },
+        {
+          "label": "OBS マイク",
+          "icon": "🎤",
+          "color": "#065f46",
+          "action": {
+            "type": "obs",
+            "op": "mute",
+            "input": "マイク"
+          },
+          "toggle": {
+            "label": "マイク OFF",
+            "icon": "🔕",
+            "color": "#b91c1c"
+          }
         }
       ]
     },
