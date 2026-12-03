@@ -137,6 +137,8 @@
   <button class="btn" id="addPage" title="ページを追加">＋ ページ</button>
   <div class="spacer"></div>
   <span id="status">読み込み中…</span>
+  <button class="btn" id="undoBtn" title="元に戻す (Ctrl+Z)" disabled>↶</button>
+  <button class="btn" id="redoBtn" title="やり直し (Ctrl+Y)" disabled>↷</button>
   <button class="btn primary" id="save">保存して端末に反映 (Ctrl+S)</button>
 </header>
 <main>
@@ -465,7 +467,60 @@ function setBtn(arr, i, b) {
   arr[i] = b;
   while (arr.length && arr[arr.length - 1] == null) arr.pop();
 }
-function markDirty() { dirty = true; $("status").textContent = "未保存の変更あり"; $("status").className = "dirty"; }
+function markDirty() { dirty = true; $("status").textContent = "未保存の変更あり"; $("status").className = "dirty"; scheduleSnap(); }
+
+// ---- 元に戻す / やり直し (設定全体のスナップショット) ----
+// 変更のたびに少し待ってから記録するので、文字を続けて打った分などは 1 回分にまとまる
+const UNDO_MAX = 100;
+let undoStack = [], redoStack = [], lastSnap = null, savedSnap = null, snapTimer = null;
+function resetHistory() {
+  clearTimeout(snapTimer); snapTimer = null;
+  undoStack = []; redoStack = [];
+  lastSnap = savedSnap = JSON.stringify(cfg);
+  updateUndoButtons();
+}
+function scheduleSnap() { clearTimeout(snapTimer); snapTimer = setTimeout(commitSnap, 400); updateUndoButtons(); }
+function commitSnap() {
+  clearTimeout(snapTimer); snapTimer = null;
+  if (lastSnap == null) return;
+  const cur = JSON.stringify(cfg);
+  if (cur === lastSnap) return;
+  undoStack.push(lastSnap);
+  if (undoStack.length > UNDO_MAX) undoStack.shift();
+  redoStack = [];
+  lastSnap = cur;
+  updateUndoButtons();
+}
+function restoreSnap(s) {
+  cfg = JSON.parse(s);
+  lastSnap = s;
+  if (pageIdx >= cfg.pages.length) pageIdx = 0;
+  btns();   // 開いていたフォルダが無くなっていれば上へ戻る
+  if (sel != null && !btns()[sel] && !reserved(sel)) sel = null;
+  dirty = s !== savedSnap;
+  $("status").textContent = dirty ? "未保存の変更あり" : "保存済み";
+  $("status").className = dirty ? "dirty" : "";
+  renderAll(); updateUndoButtons();
+}
+function undo() {
+  commitSnap();
+  if (!undoStack.length) return;
+  redoStack.push(lastSnap);
+  restoreSnap(undoStack.pop());
+}
+function redo() {
+  commitSnap();
+  if (!redoStack.length) return;
+  undoStack.push(lastSnap);
+  restoreSnap(redoStack.pop());
+}
+function updateUndoButtons() {
+  const u = $("undoBtn"), r = $("redoBtn");
+  if (!u) return;
+  u.disabled = !undoStack.length && !snapTimer; r.disabled = !redoStack.length;
+  u.title = `元に戻す (Ctrl+Z)${undoStack.length ? `　残り ${undoStack.length} 回` : ""}`;
+  r.title = `やり直し (Ctrl+Y)${redoStack.length ? `　${redoStack.length} 回` : ""}`;
+}
 
 // ---- プロファイル (配置セット) ----
 let profiles = ["メイン"], activeProfile = "メイン", profile = null;   // profile = 編集中
@@ -567,6 +622,8 @@ async function load() {
   cfg.columns = cfg.columns || 5; cfg.rows = cfg.rows || 3;
   if (!Array.isArray(cfg.pages) || !cfg.pages.length) cfg.pages = [{ name: "main", buttons: [] }];
   $("status").textContent = "保存済み";
+  dirty = false;
+  resetHistory();   // 読み込んだ時点から元に戻す履歴を始める
   renderAll();
   await loadObs();
   await loadSounds();
@@ -578,7 +635,7 @@ async function load() {
 
 async function save() {
   const res = await fetch("/api/config?" + pq(), { method: "POST", headers: { "Content-Type": "application/json", "X-Deck": "1" }, body: JSON.stringify(cfg, null, 2) });
-  if (res.ok) { dirty = false; $("status").textContent = profile === activeProfile ? "保存しました → 端末に反映" : `保存しました（端末は「${activeProfile}」を表示中）`; $("status").className = ""; }
+  if (res.ok) { commitSnap(); savedSnap = lastSnap; dirty = false; $("status").textContent = profile === activeProfile ? "保存しました → 端末に反映" : `保存しました（端末は「${activeProfile}」を表示中）`; $("status").className = ""; }
   else { $("status").textContent = "保存失敗: " + (await res.text()); $("status").className = "dirty"; }
 }
 
@@ -1167,9 +1224,17 @@ document.querySelectorAll("[data-pal]").forEach(t => t.onclick = () => {
   palMode = t.dataset.pal; document.querySelectorAll("[data-pal]").forEach(x => x.classList.toggle("on", x === t)); renderPalette();
 });
 $("q").oninput = renderPalette;
+$("undoBtn").onclick = undo;
+$("redoBtn").onclick = redo;
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  // 入力欄の中ではブラウザの普通の取り消しを使う
+  if (!typing && (e.ctrlKey || e.metaKey)) {
+    const k = e.key.toLowerCase();
+    if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); return; }
+    if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); return; }
+  }
   if (!typing && e.key === "Delete" && sel != null && btns()[sel]) { setBtn(btns(), sel, null); markDirty(); renderGrid(); renderInspector(); }
 });
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
