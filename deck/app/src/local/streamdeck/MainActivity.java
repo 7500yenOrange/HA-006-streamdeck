@@ -73,6 +73,9 @@ public class MainActivity extends Activity {
         super.onResume();
         hideUi();
         running = true;
+        lastTouch = SystemClock.uptimeMillis();
+        ui.removeCallbacks(dispTick);
+        ui.post(dispTick);
         final int g = ++gen;
         new Thread(new Runnable() {
             public void run() { netLoop(g); }
@@ -84,6 +87,7 @@ public class MainActivity extends Activity {
         super.onPause();
         running = false;
         gen++;
+        ui.removeCallbacks(dispTick);
         closeSock();
     }
 
@@ -192,7 +196,11 @@ public class MainActivity extends Activity {
                     try { deck.setState(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
                     catch (Exception ignored) { }
                 } else if (cmd.equals("AUTO")) {
-                    try { deck.auto(Integer.parseInt(arg.trim())); } catch (NumberFormatException ignored) { }
+                    try {
+                        int n = Integer.parseInt(arg.trim());
+                        deck.auto(n);
+                        if (n >= 0) wake();   // アプリに合わせてページが変わった時は画面も点ける
+                    } catch (NumberFormatException ignored) { }
                 } else if (cmd.equals("MSG")) {
                     toast(arg);
                 }
@@ -208,6 +216,77 @@ public class MainActivity extends Activity {
     }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    // ---------------- 画面の明るさ・スリープ ("display" 設定) ----------------
+    //  brightness: 通常の明るさ 0〜1 (未指定 = 端末の設定のまま)
+    //  dimAfter / dimLevel: 触らずに N 秒で dimLevel の明るさへ減光 (0 = しない)
+    //  sleepAfter: 触らずに N 秒で消灯 (黒い画面 + 最低輝度、0 = しない)。最初のタッチは点灯だけ
+    //  night: { enabled, from: "23:00", to: "7:00" } の間は 30 秒で消灯 (時刻は PC の時計)
+    long lastTouch = SystemClock.uptimeMillis();
+    int dispState = 0;               // 0 通常 / 1 減光 / 2 消灯
+    boolean swallowTouch;            // 消灯中に触れた一連のタッチは、点灯だけにしてボタンには渡さない
+    final Runnable dispTick = new Runnable() {
+        public void run() { updateDisplay(); ui.postDelayed(this, 1000); }
+    };
+
+    JSONObject dispCfg() {
+        JSONObject d = deck == null || deck.cfg == null ? null : deck.cfg.optJSONObject("display");
+        return d == null ? new JSONObject() : d;
+    }
+
+    static int hm(String s) {
+        try { String[] a = s.split(":"); return Integer.parseInt(a[0].trim()) * 60 + Integer.parseInt(a[1].trim()); }
+        catch (Exception e) { return 0; }
+    }
+
+    boolean isNight(JSONObject d) {
+        JSONObject n = d.optJSONObject("night");
+        if (n == null || !n.optBoolean("enabled")) return false;
+        int from = hm(n.optString("from", "0:00")), to = hm(n.optString("to", "7:00"));
+        Calendar c = deck.pcNow();
+        int now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE);
+        return from <= to ? (now >= from && now < to) : (now >= from || now < to);
+    }
+
+    void updateDisplay() {
+        JSONObject d = dispCfg();
+        long idle = (SystemClock.uptimeMillis() - lastTouch) / 1000;
+        int dimAfter = d.optInt("dimAfter", 0), sleepAfter = d.optInt("sleepAfter", 0);
+        if (isNight(d)) sleepAfter = sleepAfter > 0 ? Math.min(sleepAfter, 30) : 30;
+        setDispState(sleepAfter > 0 && idle >= sleepAfter ? 2 : dimAfter > 0 && idle >= dimAfter ? 1 : 0);
+    }
+
+    void setDispState(int st) {
+        JSONObject d = dispCfg();
+        float full = d.has("brightness") ? (float) d.optDouble("brightness", 1) : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        float dim = (float) d.optDouble("dimLevel", 0.2);
+        float v = st == 0 ? full : st == 1 ? (full >= 0 ? Math.min(full, dim) : dim) : 0f;
+        if (v >= 0) v = Math.max(0f, Math.min(1f, v));
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (Math.abs(lp.screenBrightness - v) > 0.001f) { lp.screenBrightness = v; getWindow().setAttributes(lp); }
+        if (st != dispState) {
+            dispState = st;
+            deck.sleeping = st == 2;
+            deck.invalidate();
+        }
+    }
+
+    void wake() { lastTouch = SystemClock.uptimeMillis(); setDispState(0); }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        int act = e.getActionMasked();
+        if (act == MotionEvent.ACTION_DOWN) {
+            lastTouch = SystemClock.uptimeMillis();
+            if (dispState == 2) swallowTouch = true;   // 消灯中: このタッチは点灯だけ
+            if (dispState != 0) wake();
+        }
+        if (swallowTouch) {
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) swallowTouch = false;
+            return true;
+        }
+        return super.dispatchTouchEvent(e);
+    }
 
     // ---------------- view ----------------
 
@@ -338,6 +417,7 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas cv) {
+            if (sleeping) { cv.drawColor(Color.BLACK); return; }   // 消灯中
             cv.drawColor(parseColor(cfg == null ? null : cfg.optString("background", null), 0xFF0B0C10));
             p.setTextAlign(Paint.Align.CENTER);
 
@@ -515,6 +595,15 @@ public class MainActivity extends Activity {
         long liveOffset;                  // PC の時刻 - 端末の時刻 (ms)
         int tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
         final String[] WEEK = { "日", "月", "火", "水", "木", "金", "土" };
+
+        boolean sleeping;   // 消灯中 (黒い画面)
+
+        // PC の時計での現在時刻 (端末の時計がずれていても PC に合わせる)
+        Calendar pcNow() {
+            Calendar c = Calendar.getInstance(TimeZone.getTimeZone("GMT"));
+            c.setTimeInMillis(System.currentTimeMillis() + liveOffset + tzMin * 60000L);
+            return c;
+        }
 
         void setLive(String json) {
             try {

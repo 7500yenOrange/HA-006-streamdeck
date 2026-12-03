@@ -470,5 +470,15 @@
       "name": "YouTube",
       "type": "youtube"
     }
-  ]
+  ],
+  "display": {
+    "dimAfter": 120,
+    "dimLevel": 0.2,
+    "sleepAfter": 900,
+    "night": {
+      "enabled": true,
+      "from": "00:00",
+      "to": "07:00"
+    }
+  }
 }

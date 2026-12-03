@@ -171,6 +171,10 @@ public static class DeckSys {
         return Math.Max(0, Math.Min(100, r));
     }
     public static int Mem() { var m = new MEMSTAT(); return GlobalMemoryStatusEx(m) ? (int)m.load : 0; }
+
+    // ソケット等のハンドルを子プロセスに引き継がせない (adb のデーモンなどがポートを握ったまま残るのを防ぐ)
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+    public static void NoInherit(IntPtr h) { SetHandleInformation(h, 1 /* HANDLE_FLAG_INHERIT */, 0); }
 }
 
 // Windows のシェルからアプリ/ファイルのアイコンを PNG で取り出す

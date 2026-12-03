@@ -22,6 +22,11 @@
   .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .tab.drop { outline: 2px dashed var(--accent); }
   .pageapps { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; gap: 8px; }
+  .dispset summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+  .dispset[open] summary { margin-bottom: 8px; }
+  .dispgrid { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; margin-bottom: 6px; }
+  .dispgrid label { display: flex; gap: 6px; align-items: center; }
+  details.dispset { display: block; }
   .chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 4px 3px 8px; border-radius: 999px; background: var(--accent-soft); font-size: 13px; }
   .chip img { width: 16px; height: 16px; }
   .chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 4px; }
@@ -134,6 +139,18 @@
       <button class="btn danger" id="delPage">ページ削除</button>
     </div>
     <div class="settings pageapps" id="pageApps"></div>
+    <details class="settings pageapps dispset" id="dispBox">
+      <summary>🌙 画面の明るさ・スリープ</summary>
+      <div class="dispgrid">
+        <label>明るさ <select id="dBright"><option value="">端末の設定のまま</option><option value="1">100%</option><option value="0.8">80%</option><option value="0.6">60%</option><option value="0.4">40%</option><option value="0.25">25%</option></select></label>
+        <label>触らずに <select id="dDimAfter"><option value="0">減光しない</option><option value="30">30 秒</option><option value="60">1 分</option><option value="120">2 分</option><option value="300">5 分</option><option value="600">10 分</option></select> で減光</label>
+        <label>減光時 <select id="dDimLevel"><option value="0.05">5%</option><option value="0.1">10%</option><option value="0.2">20%</option><option value="0.3">30%</option><option value="0.5">50%</option></select></label>
+        <label>触らずに <select id="dSleepAfter"><option value="0">消灯しない</option><option value="60">1 分</option><option value="300">5 分</option><option value="600">10 分</option><option value="900">15 分</option><option value="1800">30 分</option><option value="3600">1 時間</option></select> で消灯</label>
+        <label><input type="checkbox" id="dNight"> 夜間</label>
+        <label><input type="time" id="dFrom"> 〜 <input type="time" id="dTo"> は 30 秒で消灯</label>
+      </div>
+      <div class="keyhelp">消灯中は画面に触れると点灯します（そのタッチではボタンは押されません）。PC でアプリに合わせてページが切り替わった時も点灯します。時刻は PC の時計で判定します。</div>
+    </details>
     <div class="device"><div class="grid" id="grid"></div></div>
     <div class="hint">ドラッグでボタンを移動（入れ替え）。ページのタブへドロップすると別ページへ移動。選択して Delete キーで削除。</div>
     <div class="warn" id="overflow"></div>
@@ -363,7 +380,29 @@ function renderSettings() {
   $("ptype").value = page().type === "youtube" ? "youtube" : "";
   $("delPage").disabled = cfg.pages.length < 2;
   renderPageApps();
+  renderDisplay();
 }
+
+// 画面の明るさ・スリープ (cfg.display)
+function renderDisplay() {
+  const d = cfg.display || {}, n = d.night || {};
+  const pick = (id, v, def) => { const el = $(id); const s = v == null ? def : String(v); el.value = [...el.options].some(o => o.value === s) ? s : def; };
+  pick("dBright", d.brightness, ""); pick("dDimAfter", d.dimAfter, "0"); pick("dDimLevel", d.dimLevel, "0.2"); pick("dSleepAfter", d.sleepAfter, "0");
+  $("dNight").checked = !!n.enabled;
+  const t = s => { const [h, m] = String(s || "").split(":"); return h == null || m == null ? "" : `${h.padStart(2, "0")}:${m.padStart(2, "0")}`; };
+  $("dFrom").value = t(n.from || "0:00"); $("dTo").value = t(n.to || "7:00");
+  $("dFrom").disabled = $("dTo").disabled = !n.enabled;
+}
+function saveDisplay() {
+  const d = {};
+  if ($("dBright").value) d.brightness = +$("dBright").value;
+  d.dimAfter = +$("dDimAfter").value; d.dimLevel = +$("dDimLevel").value; d.sleepAfter = +$("dSleepAfter").value;
+  d.night = { enabled: $("dNight").checked, from: $("dFrom").value || "00:00", to: $("dTo").value || "07:00" };
+  cfg.display = d;
+  $("dFrom").disabled = $("dTo").disabled = !d.night.enabled;
+  markDirty();
+}
+for (const id of ["dBright", "dDimAfter", "dDimLevel", "dSleepAfter", "dNight", "dFrom", "dTo"]) $(id).onchange = saveDisplay;
 
 // Smart Profiles: このページを自動で表示するアプリ
 function renderPageApps() {

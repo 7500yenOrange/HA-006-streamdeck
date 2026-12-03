@@ -110,7 +110,14 @@ function Update-Weather {
 
 # 毎秒: PC の時刻 (端末の時計合わせ)・CPU・メモリ・天気を端末へ
 function Send-Live($writer) {
-    if (-not $script:Cfg.Live) { return }
+    if (-not $script:Cfg.Live) {
+        # ライブ表示が無くても、夜間の消灯の判定用に PC の時刻だけ 1 分ごとに送る
+        if ((Get-Date) -lt $script:NextTimeOnly) { return }
+        $script:NextTimeOnly = (Get-Date).AddMinutes(1)
+        $t = @{ now = [DateTimeOffset]::Now.ToUnixTimeMilliseconds(); tz = [int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now).TotalMinutes }
+        Send-Line $writer ("LIVE " + (ConvertTo-Json -InputObject $t -Compress))
+        return
+    }
     $w = @{}
     foreach ($k in @($script:Weather.Keys)) { $x = $script:Weather[$k]; $w[$k] = @{ t = $x.t; icon = $x.icon; text = $x.text } }
     $o = @{
@@ -365,6 +372,7 @@ function Connect-DeckClient($client) {
     $nextSync = Get-Date
     $nextLive = Get-Date
     $nextWeather = Get-Date
+    $script:NextTimeOnly = [DateTime]::MinValue
     while ($true) {
         if ((Get-Date) -ge $nextLive) {
             $nextLive = (Get-Date).AddSeconds(1)
@@ -451,7 +459,7 @@ function Sync-Device {
 # ---------------- main ----------------
 # 二重起動の防止: ポートが使用中なら、もう動いているので終了
 $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
-try { $listener.Start() }
+try { $listener.Start(); [DeckSys]::NoInherit($listener.Server.Handle) }
 catch {
     Write-Host "サーバーはすでに起動しています (ポート $Port 使用中)。止めるには stop.bat を実行してください。" -ForegroundColor Yellow
     exit 0
