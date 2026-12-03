@@ -10,6 +10,12 @@
     try { return new URL(a.href, location.href).searchParams.get("v"); } catch { return null; }
   };
   const visible = (el) => !!el && el.offsetParent !== null;
+  // YouTube Music (music.youtube.com) は画面の作りが違うので一部を切り替える
+  const isMusic = location.hostname === "music.youtube.com";
+  const musicBar = () => document.querySelector("ytmusic-player-bar");
+  const queueItems = () => [...document.querySelectorAll("ytmusic-player-queue-item")];
+  const queueId = (it) => { const m = (it.querySelector("img")?.src || "").match(/\/vi\/([\w-]{6,20})\//); return m ? m[1] : null; };
+  const firstByline = (s) => clean(s).split(" • ")[0];
   // セレクタを順に試し、最初に文字が入っている要素の文字 (YouTube はクラス名をよく変えるため複数候補)
   const firstText = (root, selectors) => {
     for (const s of selectors) {
@@ -31,6 +37,17 @@
       seen.add(id);
       out.push({ id, title: title.slice(0, 120), channel: (channel || "").slice(0, 60) });
     };
+    if (isMusic) {
+      // YouTube Music: 再生キューの、今の曲より後ろ
+      const items = queueItems();
+      const cur = items.findIndex((it) => it.hasAttribute("selected"));
+      for (const it of items.slice(cur + 1)) {
+        add(queueId(it), textOf(it.querySelector(".song-title")), firstByline(textOf(it.querySelector(".byline"))));
+        if (out.length >= 30) break;
+      }
+      cands = out;
+      return cands;
+    }
     // プレイリスト再生中: 現在の動画より後ろの曲
     const items = [...document.querySelectorAll("ytd-playlist-panel-video-renderer")];
     const cur = items.findIndex((r) => r.hasAttribute("selected"));
@@ -62,17 +79,19 @@
 
   // YouTube の音量スライダーの値 (プレイヤーの音量)。取れなければ video 要素の値
   function playerVolume(v) {
-    const panel = document.querySelector(".ytp-volume-panel[aria-valuenow]");
+    const panel = document.querySelector(isMusic ? "ytmusic-player-bar #volume-slider[aria-valuenow]" : ".ytp-volume-panel[aria-valuenow]");
     if (panel) return Math.round(Number(panel.getAttribute("aria-valuenow")));
     return v ? Math.round(v.volume * 100) : 0;
   }
 
   function state() {
     const v = video();
-    const title =
+    const bar = isMusic ? musicBar() : null;
+    const title = bar ? textOf(bar.querySelector(".title")) :
       firstText(document, ["ytd-watch-metadata h1", "h1.ytd-watch-metadata", "#title h1"]) ||
       document.title.replace(/^\(\d+\) /, "").replace(/ - YouTube$/, "");
-    const channel = firstText(document, ["#owner ytd-channel-name a", "ytd-watch-metadata ytd-channel-name a", "#owner #channel-name"]);
+    const channel = bar ? firstByline(textOf(bar.querySelector(".byline"))) :
+      firstText(document, ["#owner ytd-channel-name a", "ytd-watch-metadata ytd-channel-name a", "#owner #channel-name"]);
     return {
       id: currentId(),
       title,
@@ -89,6 +108,14 @@
   }
 
   function openVideo(id) {
+    if (isMusic) {
+      // YouTube Music: 再生キューにあればその曲の再生ボタン、無ければその曲のページへ
+      const it = queueItems().find((x) => queueId(x) === id);
+      const btn = it && (it.querySelector("ytmusic-play-button-renderer") || it.querySelector(".song-title"));
+      if (btn) btn.click();
+      else location.href = "/watch?v=" + id;
+      return;
+    }
     // ページ内リンクをクリックすると YouTube のまま (再読み込みなしで) 切り替わる
     const a = [...document.querySelectorAll(`a[href*="v=${id}"]`)].find(visible);
     if (a) a.click();
@@ -145,7 +172,13 @@
     feed = { kind, q: q || "", items: [], loading: true };
     try {
       const url = kind === "search" ? "/results?search_query=" + encodeURIComponent(q) : FEED_URL[kind];
-      const html = await (await fetch(url, { credentials: "include" })).text();
+      // YouTube Music からは通常の YouTube の一覧を拡張機能のバックグラウンド経由で読む (別サイトのため)
+      const html = isMusic
+        ? await new Promise((res, rej) => chrome.runtime.sendMessage({ type: "fetch", url: "https://www.youtube.com" + url }, (r) => {
+            void chrome.runtime.lastError;
+            r && r.text ? res(r.text) : rej(new Error((r && r.error) || "読み込めませんでした"));
+          }))
+        : await (await fetch(url, { credentials: "include" })).text();
       const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/s) || html.match(/ytInitialData"?\]?\s*=\s*(\{.*?\});/s);
       if (!m) throw new Error("一覧を読み取れませんでした");
       const items = collectVideos(JSON.parse(m[1]));
@@ -175,12 +208,18 @@
         if (v) v.currentTime = Math.max(0, Math.min(v.duration || 1e9, v.currentTime + Number(arg)));
         break;
       case "next":
-        clickOr(".ytp-next-button", () => cands[0] && openVideo(cands[0].id));
+        clickOr(isMusic ? "ytmusic-player-bar .next-button" : ".ytp-next-button", () => cands[0] && openVideo(cands[0].id));
         break;
       case "prev": {
         // 押した瞬間の再生位置 (サーバーが付ける) が 5 秒を過ぎていれば頭へ、それ以前なら前の動画へ
         const pressedAt = arg !== undefined && arg !== "" && !isNaN(Number(arg)) ? Number(arg) : (v ? v.currentTime : 0);
         if (v && pressedAt > 5) { v.currentTime = 0; break; }
+        if (isMusic) {
+          // YouTube Music の「前へ」は 3 秒を過ぎていると頭に戻るだけなので、頭に戻してから押す
+          if (v) v.currentTime = 0;
+          clickOr("ytmusic-player-bar .previous-button", () => history.back());
+          break;
+        }
         // プレイリスト/ミックス: 一覧のひとつ前の曲を直接開く (YouTube の前ボタンは 3 秒を過ぎると頭に戻るだけ)
         const items = [...document.querySelectorAll("ytd-playlist-panel-video-renderer")];
         const cur = items.findIndex((r) => r.hasAttribute("selected"));

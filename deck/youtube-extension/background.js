@@ -3,13 +3,23 @@
 // 拡張機能のバックグラウンドから送るので、ページ側の CORS 制限を受けない。
 // インストール/更新した時点ですでに開いている YouTube タブにも組み込む (再読み込み不要にする)
 chrome.runtime.onInstalled.addListener(async () => {
-  const tabs = await chrome.tabs.query({ url: "https://www.youtube.com/*" });
+  const tabs = await chrome.tabs.query({ url: ["https://www.youtube.com/*", "https://music.youtube.com/*"] });
   for (const t of tabs) {
     chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content.js"] }).catch(() => {});
   }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "fetch" && sender.tab) {
+    // YouTube Music のタブから: 通常の YouTube の一覧ページ (登録チャンネル・後で見る・履歴・検索) だけ読む
+    const ok = /^https:\/\/www\.youtube\.com\/(feed\/(subscriptions|history)|playlist\?list=WL|results\?search_query=)/.test(String(msg.url));
+    if (!ok) { sendResponse({ error: "許可されていない URL" }); return; }
+    fetch(msg.url, { credentials: "include" })
+      .then((r) => r.text())
+      .then((text) => sendResponse({ text }))
+      .catch((e) => sendResponse({ error: String(e) }));
+    return true;
+  }
   if (msg && msg.type === "vol" && sender.tab) {
     // ページ本体の YouTube プレイヤーの音量を変える (拡張機能のスクリプトからは直接触れないため MAIN で実行)
     chrome.scripting
