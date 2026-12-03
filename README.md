@@ -309,6 +309,8 @@ Windows には Git を入れず、WSL の Ubuntu の Git を使っています�
 
 自分専用の設定（`deck.json`・`profiles/`・`hotkeys.json`）と素材（`icons/`・`sounds/`・`shortcuts/`）も履歴に入れません。このリポジトリは公開しているので、Webhook のトークンなどが GitHub に上がらないようにするためです。ボタン配置のバックアップはエディタの「⋯」→「書き出し」で取ってください。
 
+自分専用の設定を GitHub の**非公開**リポジトリにまとめて控えたいときは、隣のフォルダに控え用の Git（`HA-006_steamdeck-config.git`、何を入れるかはその中の `info/exclude`）を作っておけば、`powershell -ExecutionPolicy Bypass -File deck\backup-config.ps1` で変更分をコミットして push できます。
+
 ---
 
 ## 13. 端末アプリの更新（ビルド）
