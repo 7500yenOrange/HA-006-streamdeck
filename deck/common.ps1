@@ -149,6 +149,187 @@ public static class DeckAudio {
     public static void SetMute(string device, bool mute) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMute(mute, IntPtr.Zero)); }
 }
 
+// OBS Studio との連携 (OBS 内蔵の obs-websocket v5 に接続。切れたら 3 秒ごとに再接続)
+public static class DeckObs {
+    static readonly System.Web.Script.Serialization.JavaScriptSerializer J = new System.Web.Script.Serialization.JavaScriptSerializer();
+    static System.Net.WebSockets.ClientWebSocket ws;
+    static readonly object sendLock = new object();
+    static Thread th;
+    static string url = "ws://127.0.0.1:4455", password = "";
+    static int reqId;
+    public static volatile bool Connected, Streaming, Recording;
+    public static volatile string Scene = "", LastError = "";
+    static List<string> scenes = new List<string>(), inputs = new List<string>();
+    static readonly Dictionary<string, bool> muted = new Dictionary<string, bool>();
+    static readonly HashSet<string> watching = new HashSet<string>();
+    static readonly Dictionary<string, string> muteReq = new Dictionary<string, string>();   // requestId → 入力名
+
+    public static void Start(string u, string pw) {
+        url = u; password = pw ?? "";
+        if (th != null) return;
+        th = new Thread(Loop);
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    static void Loop() {
+        while (true) {
+            try { Session(); }
+            catch (Exception e) { var x = e; while (x.InnerException != null) x = x.InnerException; LastError = x.Message; }
+            Connected = false;
+            try { if (ws != null) ws.Dispose(); } catch { }
+            Thread.Sleep(3000);
+        }
+    }
+
+    static Dictionary<string, object> D(object o) { return o as Dictionary<string, object>; }
+    static string B64Sha(string s) {
+        using (var h = System.Security.Cryptography.SHA256.Create())
+            return Convert.ToBase64String(h.ComputeHash(System.Text.Encoding.UTF8.GetBytes(s)));
+    }
+
+    static void Session() {
+        ws = new System.Net.WebSockets.ClientWebSocket();
+        if (!ws.ConnectAsync(new Uri(url), CancellationToken.None).Wait(3000)) throw new TimeoutException("OBS に接続できません");
+        var hello = Recv();
+        var hd = D(hello["d"]);
+        var ident = new Dictionary<string, object> { { "rpcVersion", 1 }, { "eventSubscriptions", 4 | 8 | 64 } };   // Scenes | Inputs | Outputs
+        if (hd != null && hd.ContainsKey("authentication")) {
+            var a = D(hd["authentication"]);
+            ident["authentication"] = B64Sha(B64Sha(password + a["salt"]) + a["challenge"]);
+        }
+        SendRaw(new Dictionary<string, object> { { "op", 1 }, { "d", ident } });
+        var idm = Recv();
+        if (Convert.ToInt32(idm["op"]) != 2) throw new Exception("OBS の認証に失敗しました");
+        Connected = true;
+        LastError = "";
+        Request("GetStreamStatus", null);
+        Request("GetRecordStatus", null);
+        Request("GetSceneList", null);
+        Request("GetInputList", null);
+        string[] w; lock (watching) { w = new string[watching.Count]; watching.CopyTo(w); }
+        foreach (var n in w) RequestMute(n);
+        while (ws.State == System.Net.WebSockets.WebSocketState.Open) Handle(Recv());
+    }
+
+    static Dictionary<string, object> Recv() {
+        var buf = new byte[65536];
+        var ms = new System.IO.MemoryStream();
+        while (true) {
+            var r = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None).Result;
+            if (r.MessageType == System.Net.WebSockets.WebSocketMessageType.Close)
+                throw new Exception("OBS が接続を閉じました" + (string.IsNullOrEmpty(ws.CloseStatusDescription) ? "" : ": " + ws.CloseStatusDescription));
+            ms.Write(buf, 0, r.Count);
+            if (r.EndOfMessage) break;
+        }
+        return J.Deserialize<Dictionary<string, object>>(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
+    }
+
+    static void SendRaw(object o) {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(J.Serialize(o));
+        lock (sendLock) ws.SendAsync(new ArraySegment<byte>(bytes), System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None).Wait();
+    }
+
+    static string Request(string type, Dictionary<string, object> data) {
+        string id = "r" + Interlocked.Increment(ref reqId);
+        var d = new Dictionary<string, object> { { "requestType", type }, { "requestId", id } };
+        if (data != null) d["requestData"] = data;
+        SendRaw(new Dictionary<string, object> { { "op", 6 }, { "d", d } });
+        return id;
+    }
+
+    static void RequestMute(string input) {
+        string id = Request("GetInputMute", new Dictionary<string, object> { { "inputName", input } });
+        lock (muteReq) muteReq[id] = input;
+    }
+
+    static List<string> Names(object arr, string key, bool reverse) {
+        var list = new List<string>();
+        var items = arr as System.Collections.IEnumerable;
+        if (items == null) return list;
+        foreach (var it in items) { var o = D(it); if (o != null && o.ContainsKey(key)) list.Add(o[key] as string); }
+        if (reverse) list.Reverse();   // OBS は下から順に返すので、画面の並び (上から) に直す
+        return list;
+    }
+
+    static void Handle(Dictionary<string, object> m) {
+        int op = Convert.ToInt32(m["op"]);
+        var d = D(m["d"]);
+        if (d == null) return;
+        if (op == 5) {
+            var e = d.ContainsKey("eventData") ? D(d["eventData"]) : null;
+            switch (d["eventType"] as string) {
+                case "StreamStateChanged": Streaming = (bool)e["outputActive"]; break;
+                case "RecordStateChanged": Recording = (bool)e["outputActive"]; break;
+                case "CurrentProgramSceneChanged": Scene = e["sceneName"] as string; break;
+                case "SceneListChanged": lock (scenes) scenes = Names(e["scenes"], "sceneName", true); break;
+                case "InputMuteStateChanged": lock (muted) muted[(string)e["inputName"]] = (bool)e["inputMuted"]; break;
+                case "InputCreated": case "InputRemoved": case "InputNameChanged": Request("GetInputList", null); break;
+            }
+        } else if (op == 7) {
+            var r = d.ContainsKey("responseData") ? D(d["responseData"]) : null;
+            if (r == null) return;
+            switch (d["requestType"] as string) {
+                case "GetStreamStatus": Streaming = (bool)r["outputActive"]; break;
+                case "GetRecordStatus": Recording = (bool)r["outputActive"]; break;
+                case "GetSceneList":
+                    Scene = r["currentProgramSceneName"] as string;
+                    lock (scenes) scenes = Names(r["scenes"], "sceneName", true);
+                    break;
+                case "GetInputList": lock (inputs) inputs = Names(r["inputs"], "inputName", false); break;
+                case "GetInputMute": {
+                    string id = d["requestId"] as string, name;
+                    lock (muteReq) { if (!muteReq.TryGetValue(id, out name)) return; muteReq.Remove(id); }
+                    lock (muted) muted[name] = (bool)r["inputMuted"];
+                    break;
+                }
+            }
+        }
+    }
+
+    static void Need() {
+        if (!Connected) throw new InvalidOperationException("OBS に接続できません。OBS を起動し、ツール → WebSocket サーバー設定 で「WebSocket サーバーを有効にする」をオンにしてください");
+    }
+
+    // ボタンの操作: stream / record / pause / scene <名前> / mute <入力名>
+    public static void Do(string op, string arg) {
+        Need();
+        switch (op) {
+            case "stream": Request("ToggleStream", null); break;
+            case "record": Request("ToggleRecord", null); break;
+            case "pause": Request("ToggleRecordPause", null); break;
+            case "scene": Request("SetCurrentProgramScene", new Dictionary<string, object> { { "sceneName", arg } }); break;
+            case "mute": Request("ToggleInputMute", new Dictionary<string, object> { { "inputName", arg } }); break;
+            default: throw new ArgumentException("OBS の操作が不明です: " + op);
+        }
+    }
+
+    // ボタンの表示用の状態: 1 = オン (配信中 / 録画中 / 今のシーン / ミュート中)、0 = オフ、-1 = 不明
+    public static int State(string key) {
+        if (!Connected) return -1;
+        if (key == "stream") return Streaming ? 1 : 0;
+        if (key == "record") return Recording ? 1 : 0;
+        if (key.StartsWith("scene:")) return Scene == key.Substring(6) ? 1 : 0;
+        if (key.StartsWith("mute:")) {
+            string n = key.Substring(5);
+            bool isNew; lock (watching) isNew = watching.Add(n);
+            if (isNew) { try { RequestMute(n); } catch { } }
+            bool v; lock (muted) { if (!muted.TryGetValue(n, out v)) return -1; }
+            return v ? 1 : 0;
+        }
+        return -1;
+    }
+
+    public static string StatusJson() {
+        string[] sc, inp;
+        lock (scenes) sc = scenes.ToArray();
+        lock (inputs) inp = inputs.ToArray();
+        return J.Serialize(new Dictionary<string, object> {
+            { "connected", Connected }, { "streaming", Streaming }, { "recording", Recording },
+            { "scene", Scene }, { "scenes", sc }, { "inputs", inp }, { "error", LastError } });
+    }
+}
+
 // CPU / メモリ使用率 (ライブ表示用。言語に左右されないよう Win32 API で直接読む)
 public static class DeckSys {
     [StructLayout(LayoutKind.Sequential)] struct FILETIME { public uint lo; public uint hi; }
@@ -212,7 +393,7 @@ public static class DeckIcon {
         } finally { DeleteObject(h); }
     }
 }
-'@ -ReferencedAssemblies System.Drawing
+'@ -ReferencedAssemblies System.Drawing, System.Web.Extensions
 }
 
 $script:StartApps = $null
@@ -246,6 +427,20 @@ function Resolve-IconSource([string]$n) {
     $id = Resolve-App $n
     if ($id) { return "shell:AppsFolder\$id" }
     return $null
+}
+
+# OBS の WebSocket サーバー設定 (OBS 自身の設定ファイル) を読んで接続を始める。パスワードは画面に出さない
+function Start-DeckObs {
+    $f = Join-Path $env:APPDATA 'obs-studio\plugin_config\obs-websocket\config.json'
+    $port = 4455; $pw = ''
+    if (Test-Path $f) {
+        try {
+            $j = [IO.File]::ReadAllText($f) | ConvertFrom-Json
+            if ($j.server_port) { $port = [int]$j.server_port }
+            if ($j.auth_required) { $pw = [string]$j.server_password }
+        } catch { }
+    }
+    [DeckObs]::Start("ws://127.0.0.1:$port", $pw)
 }
 
 # server.ps1 (端末とのやり取り) と editor.ps1 (HTTP / YouTube 拡張) で共有するデータ
@@ -334,6 +529,12 @@ function Invoke-DeckAction($a) {
             Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
         }
         'none' { }   # 何もしない (ライブ表示だけのボタンなど)
+        'obs' {
+            # OBS: op = stream (配信) / record (録画) / pause (録画の一時停止) / scene (シーン切替) / mute (音声のミュート)
+            $arg = switch ([string]$a.op) { 'scene' { [string]$a.scene } 'mute' { [string]$a.input } default { '' } }
+            if ($a.op -in 'scene', 'mute' -and -not $arg) { throw "OBS の$(if ($a.op -eq 'scene') { 'シーン名' } else { '音声の名前' })が空です" }
+            [DeckObs]::Do([string]$a.op, $arg)
+        }
         'wait' {
             # 複数の手順の途中で待つ (最大 60 秒)
             Start-Sleep -Milliseconds ([Math]::Min(60000, [Math]::Max(0, [int]$a.ms)))

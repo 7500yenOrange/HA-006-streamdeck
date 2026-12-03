@@ -104,6 +104,10 @@ function Invoke-EditorRequest($ctx) {
             else { $ctx.Response.StatusCode = 404 }
         }
         'POST /api/yt/tick' { Invoke-YtTick $ctx }
+        'GET /api/obs' {
+            # OBS の接続状態・シーン・音声の一覧 (エディタの候補用。サーバーと同じプロセスの接続を見る)
+            if ('DeckObs' -as [type]) { Send-Text $ctx ([DeckObs]::StatusJson()) } else { Send-Text $ctx '{"connected":false}' }
+        }
         'POST /api/pick' {
             # PC 側でファイル選択ダイアログを開き、フルパスを返す
             if (-not (Test-EditorRequest $ctx)) { return }

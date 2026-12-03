@@ -139,10 +139,20 @@ function Get-SyncSource($btn) {
     $a = $btn.action
     if ($a.type -eq 'mute') { if ($a.device -eq 'mic') { return 'mic' } else { return 'speaker' } }
     if ($a.type -eq 'keys' -and ([string]$a.keys).Trim() -eq 'volume_mute') { return 'speaker' }
+    # OBS: 状態2 = 配信中 / 録画中 / そのシーンを表示中 / ミュート中
+    if ($a.type -eq 'obs') {
+        switch ([string]$a.op) {
+            'stream' { return 'obs:stream' }
+            'record' { return 'obs:record' }
+            'scene' { if ($a.scene) { return "obs:scene:$($a.scene)" } }
+            'mute' { if ($a.input) { return "obs:mute:$($a.input)" } }
+        }
+    }
     return $null
 }
 
 function Get-SyncState([string]$src) {
+    if ($src.StartsWith('obs:')) { return [DeckObs]::State($src.Substring(4)) }
     try { if ([DeckAudio]::GetMute($src)) { return 1 } else { return 0 } } catch { return -1 }
 }
 
@@ -235,7 +245,7 @@ function Invoke-DeckLine([string]$line, $writer) {
                 if ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
                 else { Invoke-DeckAction $act }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
-                if ($btn.sync -or $act.type -eq 'mute') { Start-Sleep -Milliseconds 80; Send-SyncStates $writer }   # 押した直後に実際の状態を反映
+                if ($btn.sync -or $act.type -in 'mute', 'obs') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer }   # 押した直後に実際の状態を反映
             } catch {
                 $msg = $_.Exception.Message -replace '[\r\n]+', ' '
                 Write-Warning "[$($btn.label)] $msg"
@@ -478,6 +488,7 @@ catch { Write-Error "deck.json を読めません: $($_.Exception.Message)"; exi
 # ボタン配置エディタ (ブラウザ用) を別スレッドで起動
 $EditorPort = $Port + 1
 $Shared = New-DeckShared   # エディタ/YouTube 拡張のスレッドと共有
+Start-DeckObs              # OBS との接続 (OBS が動いていなければ 3 秒ごとに再挑戦)
 $edRs = [runspacefactory]::CreateRunspace()
 $edRs.ApartmentState = 'STA'
 $edRs.Open()

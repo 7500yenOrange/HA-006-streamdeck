@@ -190,10 +190,36 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
-const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", powershell: "PowerShell" };
-const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, powershell: { command: "" } };
+const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", obs: "OBS", powershell: "PowerShell" };
+const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, obs: { op: "record" }, powershell: { command: "" } };
+
+// ---- OBS ----
+let obs = { connected: false, scenes: [], inputs: [] };
+const OBS_OPS = { stream: "配信の開始 / 停止", record: "録画の開始 / 停止", pause: "録画の一時停止 / 再開", scene: "シーンを切り替え", mute: "音声のミュート切り替え" };
+async function loadObs() { try { obs = await (await fetch("/api/obs")).json(); } catch { } }
+function obsLists() {
+  return `<datalist id="al-obs-scene">${(obs.scenes || []).map(s => `<option value="${esc(s)}">`).join("")}</datalist>` +
+    `<datalist id="al-obs-input">${(obs.inputs || []).map(s => `<option value="${esc(s)}">`).join("")}</datalist>`;
+}
+function obsStatusNote() {
+  return obs.connected
+    ? `<div class="keyhelp">✅ OBS に接続中（シーン ${(obs.scenes || []).length} 個${obs.scene ? "、表示中: " + esc(obs.scene) : ""}）</div>`
+    : `<div class="warn">OBS に接続していません。OBS を起動し、ツール → WebSocket サーバー設定 で「WebSocket サーバーを有効にする」をオンにしてください。</div>`;
+}
+// OBS 用のひな形 (配信・録画・一時停止 + 今ある OBS のシーンごと)
+function obsPresets() {
+  const list = [
+    { label: "配信開始", icon: "📡", color: "#374151", action: { type: "obs", op: "stream" }, toggle: { label: "● 配信中", color: "#dc2626" } },
+    { label: "録画開始", icon: "🎬", color: "#374151", action: { type: "obs", op: "record" }, toggle: { label: "● 録画中", color: "#dc2626" } },
+    { label: "録画\n一時停止", color: "#374151", action: { type: "obs", op: "pause" } },
+  ];
+  const mic = (obs.inputs || []).find(n => /マイク|mic/i.test(n));
+  if (mic) list.push({ label: "OBS マイク", icon: "🎤", color: "#065f46", action: { type: "obs", op: "mute", input: mic }, toggle: { label: "マイク OFF", icon: "🔕", color: "#b91c1c" } });
+  for (const s of obs.scenes || []) list.push({ label: s, icon: "🎥", color: "#1f2937", action: { type: "obs", op: "scene", scene: s }, toggle: { color: "#2563eb" } });
+  return list;
+}
 
 function stepFields(s, i) {
   const inp = (k, ph, extra = "") => `<input data-s="${i}" data-k="${k}" value="${esc(s[k])}" placeholder="${ph}" ${extra}>`;
@@ -210,6 +236,9 @@ function stepFields(s, i) {
     case "mute": return `<div class="row"><select data-s="${i}" data-k="device">${opt("speaker", s.device || "speaker", "スピーカー")}${opt("mic", s.device, "マイク")}</select>
       <select data-s="${i}" data-k="mode">${opt("toggle", s.mode || "toggle", "切り替え")}${opt("on", s.mode, "ミュートする")}${opt("off", s.mode, "解除する")}</select></div>`;
     case "powershell": return `<textarea data-s="${i}" data-k="command" rows="2" placeholder="PowerShell のコマンド">${esc(s.command)}</textarea>`;
+    case "obs": return `<select data-s="${i}" data-k="op">${Object.entries(OBS_OPS).map(([k, v]) => opt(k, s.op || "record", v)).join("")}</select>` +
+      (s.op === "scene" ? inp("scene", "シーン名", `list="al-obs-scene"`) : "") +
+      (s.op === "mute" ? inp("input", "音声の名前（例: マイク/AUX）", `list="al-obs-input"`) : "") + obsLists();
   }
   return `<div class="warn">この手順（${esc(s.type)}）は使えません。種類を選び直してください。</div>`;
 }
@@ -244,6 +273,7 @@ function bindSteps(box, a) {
     else if (el.type === "checkbox") { if (el.checked) s[k] = true; else delete s[k]; }
     else if (el.value === "" && ["target", "args"].includes(k)) delete s[k];
     else s[k] = el.value;
+    if (k === "op") { redraw(); return; }   // OBS の手順: シーン名などの欄を出し入れ
     markDirty(); renderGrid();
   });
   box.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
@@ -344,6 +374,7 @@ async function load() {
   if (!Array.isArray(cfg.pages) || !cfg.pages.length) cfg.pages = [{ name: "main", buttons: [] }];
   $("status").textContent = "保存済み";
   renderAll();
+  await loadObs();
   apps = await (await fetch("/api/apps")).json();
   renderPalette();
   renderPageApps();
@@ -590,7 +621,7 @@ function renderPalette() {
   box.innerHTML = "";
   const list = palMode === "apps"
     ? apps.filter(a => !q || a.name.toLowerCase().includes(q)).map(a => ({ make: appButton(a), img: a.name, name: a.name }))
-    : PRESETS.map(p => ({ p, name: (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : "")).replace(/\n/g, " ") }))
+    : [...PRESETS, ...obsPresets()].map(p => ({ p, name: ((p.action.type === "obs" ? "OBS: " : "") + (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : ""))).replace(/\n/g, " ") }))
         .filter(({ p, name }) => !q || name.toLowerCase().includes(q) || (p.action.keys || "").includes(q))
         .map(({ p, name }) => ({ make: p, em: p.icon || "⌨", name }));
   for (const it of list.slice(0, 400)) {
@@ -620,6 +651,10 @@ function syncNote(b) {
   if (b.sync) src = b.sync === "mic" || b.sync === "speaker" ? b.sync : null;
   else if (a.type === "mute") src = a.device === "mic" ? "mic" : "speaker";
   else if (a.type === "keys" && (a.keys || "").trim() === "volume_mute") src = "speaker";
+  else if (a.type === "obs" && ["stream", "record", "scene", "mute"].includes(a.op)) {
+    const what = { stream: "配信中かどうか（状態2 = 配信中）", record: "録画中かどうか（状態2 = 録画中）", scene: "そのシーンを表示中かどうか（状態2 = 表示中）", mute: "その音声がミュート中かどうか（状態2 = ミュート中）" }[a.op];
+    return `🔄 表示は OBS の${what}と自動で同期します。OBS 側で操作しても端末の表示が追従します。`;
+  }
   return src ? `🔄 表示は PC の実際の${src === "mic" ? "マイク" : "スピーカー"}のミュート状態と自動で同期します（状態1 = 音あり、状態2 = ミュート中）。PC 側で切り替えても端末の表示が追従します。` : "";
 }
 
@@ -652,6 +687,11 @@ function actionHtml(a) {
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
+    case "obs": act = field("OBS の操作", `<select data-a="op">${Object.entries(OBS_OPS).map(([k, v]) => `<option value="${k}" ${(a.op || "stream") === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
+      (a.op === "scene" ? field("シーン名", `<input data-a="scene" list="al-obs-scene" value="${esc(a.scene)}" placeholder="OBS のシーン名">`) : "") +
+      (a.op === "mute" ? field("音声の名前", `<input data-a="input" list="al-obs-input" value="${esc(a.input)}" placeholder="例: マイク/AUX">`) : "") +
+      obsLists() + obsStatusNote() +
+      `<div class="keyhelp">トグルにすると、配信中・録画中・表示中のシーンなどがボタンの色で分かります（左の「操作」一覧の OBS のひな形はトグル設定済み）。</div>`; break;
     case "page": act = field("移動先ページ", `<select data-a="page">${cfg.pages.map(p => `<option ${p.name === a.page ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`); break;
     case "multi": act = `<div class="field"><label>手順</label>${stepsHtml(a)}</div>`; break;
   }
@@ -672,6 +712,7 @@ function bindAction(box, a, setNew, face) {
     const k = el.dataset.a;
     a[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     if (["args", "target", "launch"].includes(k) && !a[k]) delete a[k];
+    if (k === "op" && el.tagName === "SELECT") { markDirty(); renderGrid(); renderInspector(); return; }   // OBS: シーン名などの欄を出し入れ
     markDirty(); renderGrid();
   });
   const br = $("browse");
