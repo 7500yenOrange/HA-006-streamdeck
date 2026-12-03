@@ -218,6 +218,20 @@ function Invoke-EditorRequest($ctx) {
             [IO.File]::WriteAllText((Join-Path $Dir 'usage.json'), '{"counts":{},"recent":[]}', (New-Object Text.UTF8Encoding $false))
             Send-Text $ctx '{"ok":true}'
         }
+        'GET /api/hotkeys' {
+            # PC のホットキー設定と、サーバーでの登録結果
+            $f = Join-Path $Dir 'hotkeys.json'
+            $t = if (Test-Path $f) { [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) } else { '{"hotkeys":[]}' }
+            Send-Text $ctx ('{"config":' + $t + ',"status":' + $(if ($Shared.HotkeyStatus) { $Shared.HotkeyStatus } else { '[]' }) + '}')
+        }
+        'POST /api/hotkeys' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $body = (New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)).ReadToEnd()
+            try { $j = $body | ConvertFrom-Json; if ($null -eq $j.hotkeys) { throw 'hotkeys がありません' } }
+            catch { Send-Error $ctx "形式が正しくありません: $($_.Exception.Message)"; return }
+            [IO.File]::WriteAllText((Join-Path $Dir 'hotkeys.json'), $body, (New-Object Text.UTF8Encoding $false))
+            Send-Text $ctx '{"ok":true}'
+        }
         'GET /api/audioapps' {
             # 音声を使っているアプリのプロセス名 (音量スライダーの候補)
             $names = @(); try { $names = @([DeckAudio]::AppNames()) } catch { }

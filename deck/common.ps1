@@ -37,6 +37,7 @@ public static class DeckInput {
         return i;
     }
 
+    public static ushort VkOf(string name) { return Vk(name.Trim()); }
     static ushort Vk(string name) {
         ushort v;
         if (Map.TryGetValue(name, out v)) return v;
@@ -471,6 +472,45 @@ public static class DeckSys {
     public static void NoInherit(IntPtr h) { SetHandleInformation(h, 1 /* HANDLE_FLAG_INHERIT */, 0); }
 }
 
+// PC 全体で効くホットキー (RegisterHotKey)。登録したスレッドで Poll() する
+public static class DeckHotkey {
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
+    [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG m, IntPtr h, uint min, uint max, uint remove);
+    static readonly List<int> ids = new List<int>();
+
+    // "ctrl+alt+1" を登録。成功なら null、失敗なら理由
+    public static string Register(int id, string combo) {
+        uint mods = 0; ushort vk = 0; int keys = 0;
+        foreach (var raw in combo.Split('+')) {
+            var n = raw.Trim().ToLowerInvariant();
+            if (n == "") continue;
+            if (n == "ctrl" || n == "control") mods |= 2;
+            else if (n == "alt") mods |= 1;
+            else if (n == "shift") mods |= 4;
+            else if (n == "win") mods |= 8;
+            else {
+                try { vk = DeckInput.VkOf(n); } catch { return "知らないキー: " + n; }
+                keys++;
+            }
+        }
+        if (keys != 1) return "キーを 1 つ含めてください (例: ctrl+alt+1)";
+        if (mods == 0 && !(vk >= 0x70 && vk <= 0x87)) return "ctrl / alt / shift / win と組み合わせてください (F1〜F24 は単独でも可)";
+        if (!RegisterHotKey(IntPtr.Zero, id, mods | 0x4000 /* MOD_NOREPEAT */, vk)) return "使えません (ほかのアプリか Windows が使用中)";
+        ids.Add(id);
+        return null;
+    }
+    public static void Clear() { foreach (var id in ids) UnregisterHotKey(IntPtr.Zero, id); ids.Clear(); }
+    // 押されたホットキーの id
+    public static int[] Poll() {
+        var res = new List<int>();
+        MSG m;
+        while (PeekMessage(out m, IntPtr.Zero, 0x0312 /* WM_HOTKEY */, 0x0312, 1 /* PM_REMOVE */)) res.Add(m.wParam.ToInt32());
+        return res.ToArray();
+    }
+}
+
 // 起動中アプリのウィンドウ探し (タスクバーに出るような普通のウィンドウ。ストアアプリは ApplicationFrameHost の枠ごと)
 public static class DeckWin {
     delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -680,7 +720,7 @@ function Invoke-DeckSound([string]$ref, $volume) {
 
 # ---------------- 設定の書き出し・読み込み (zip) ----------------
 # 中身: deck.json、profiles\*.json、icons\*.png、sounds\*、shortcuts\* と manifest.json
-$script:BundleEntryRule = '^(deck\.json|profiles/[^/]+\.json|icons/[^/]+\.png|sounds/[^/]+\.(mp3|wav|wma|m4a)|shortcuts/[^/]+\.(lnk|url))$'
+$script:BundleEntryRule = '^(deck\.json|hotkeys\.json|profiles/[^/]+\.json|icons/[^/]+\.png|sounds/[^/]+\.(mp3|wav|wma|m4a)|shortcuts/[^/]+\.(lnk|url))$'
 
 function Export-DeckBundle([string]$dir) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -688,6 +728,7 @@ function Export-DeckBundle([string]$dir) {
     $zip = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
     try {
         $files = @(Get-Item -LiteralPath (Join-Path $dir 'deck.json'))
+        $files += @(Get-Item -LiteralPath (Join-Path $dir 'hotkeys.json') -ErrorAction SilentlyContinue)
         foreach ($sub in 'profiles', 'icons', 'sounds', 'shortcuts') {
             $files += @(Get-ChildItem -LiteralPath (Join-Path $dir $sub) -File -ErrorAction SilentlyContinue)
         }
@@ -746,12 +787,12 @@ function Import-DeckBundle([byte[]]$bytes, [string]$dir) {
     New-Item -ItemType Directory -Force $bk | Out-Null
     $backup = Join-Path $bk ("before-import-{0}.zip" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     [IO.File]::WriteAllBytes($backup, (Export-DeckBundle $dir))
-    $count = @{ profiles = 0; icons = 0; sounds = 0; shortcuts = 0 }
+    $count = @{ profiles = 0; icons = 0; sounds = 0; shortcuts = 0; hotkeys = 0 }
     foreach ($p in $plan) {
         $dest = Join-Path $dir ($p.Name.Replace('/', '\'))
         New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
         [IO.File]::WriteAllBytes($dest, $p.Data)
-        $kind = if ($p.Name -eq 'deck.json' -or $p.Name -like 'profiles/*') { 'profiles' } else { $p.Name.Split('/')[0] }
+        $kind = if ($p.Name -eq 'deck.json' -or $p.Name -like 'profiles/*') { 'profiles' } elseif ($p.Name -eq 'hotkeys.json') { 'hotkeys' } else { $p.Name.Split('/')[0] }
         $count[$kind]++
     }
     return @{ counts = $count; backup = "backups/" + (Split-Path $backup -Leaf) }
@@ -801,6 +842,7 @@ function New-DeckShared {
             YtPaused = $true
             ActiveProfile = $null                        # 端末に表示するプロファイル (エディタから切り替え)
             UsageClear = $false                          # エディタの「記録を消去」
+            HotkeyStatus = '[]'                          # ホットキーの登録結果 (JSON。エディタに表示)
         })
 }
 

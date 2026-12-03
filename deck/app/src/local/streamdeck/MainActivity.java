@@ -208,6 +208,15 @@ public class MainActivity extends Activity {
                     String[] p = arg.split(" ");
                     try { deck.setVol(Integer.parseInt(p[0]), p.length > 4 ? p[4] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2]), "1".equals(p[3])); }
                     catch (Exception ignored) { }
+                } else if (cmd.equals("PAGE")) {
+                    // PC のホットキー: "PAGE 番号" / "PAGE +1" / "PAGE -1" / "PAGE ." (画面を点けるだけ)
+                    String s = arg.trim();
+                    try {
+                        if (s.equals("+1")) deck.turnPage(1);
+                        else if (s.equals("-1")) deck.turnPage(-1);
+                        else if (!s.equals(".")) deck.goPage(Integer.parseInt(s));
+                    } catch (NumberFormatException ignored) { }
+                    wake();
                 } else if (cmd.equals("AUTO")) {
                     try {
                         int n = Integer.parseInt(arg.trim());
@@ -1321,6 +1330,15 @@ public class MainActivity extends Activity {
                 folderPath.clear();
                 pressed = -1;
             }
+            invalidate();
+        }
+
+        void goPage(int n) {
+            if (n < 0 || n >= pages().length()) return;
+            autoActive = false;
+            page = n;
+            folderPath.clear();
+            pressed = -1;
             invalidate();
         }
 

@@ -81,6 +81,13 @@
   .cell .tgl { position: absolute; top: 4%; right: 8%; font-size: 13cqh; opacity: .85; pointer-events: none; }
   .cell .ucount { position: absolute; bottom: 4%; right: 6%; font-size: 10cqh; font-weight: 700; background: rgba(0,0,0,.55); color: #fde68a; border-radius: 6px; padding: 0 5px; pointer-events: none; }
   .cell.unused { opacity: .35; }
+  #hkDlg { width: min(820px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  #hkDlg::backdrop { background: rgba(0,0,0,.45); }
+  .hkrow { display: grid; grid-template-columns: 190px 170px 1fr auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .hkrow .hkkeys { font-family: Consolas, monospace; cursor: pointer; }
+  .hkrow .hkkeys:focus { outline: 2px solid var(--accent); }
+  .hkrow .hkerr { grid-column: 1 / -1; color: var(--danger); font-size: 12px; }
+  .hkrow .hkok { grid-column: 1 / -1; color: #16a34a; font-size: 12px; }
   #usageDlg { width: min(900px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   #usageDlg::backdrop { background: rgba(0,0,0,.45); }
   .udhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -150,6 +157,7 @@
   <div class="spacer"></div>
   <span id="status">読み込み中…</span>
   <button class="btn" id="usageBtn" title="どのボタンをいつ・何回押したか">📊 使用状況</button>
+  <button class="btn" id="hkBtn" title="PC のキーで端末のページ・プロファイルを切り替え">⌨ ホットキー</button>
   <button class="btn" id="undoBtn" title="元に戻す (Ctrl+Z)" disabled>↶</button>
   <button class="btn" id="redoBtn" title="やり直し (Ctrl+Y)" disabled>↷</button>
   <button class="btn primary" id="save">保存して端末に反映 (Ctrl+S)</button>
@@ -203,6 +211,19 @@
 
   <section class="panel" id="inspector"></section>
 </main>
+
+<dialog id="hkDlg">
+  <div class="udhead">
+    <b>⌨ PC のホットキー</b>
+    <span class="spacer"></span>
+    <button class="btn" id="hkAdd">＋ 追加</button>
+    <button class="btn primary" id="hkSave">保存</button>
+    <button class="btn" id="hkClose">閉じる</button>
+  </div>
+  <div class="keyhelp" style="margin-bottom:8px">PC でどのアプリを使っていても、このキーで端末を操作できます。キーの欄をクリックして、使いたい組み合わせ（例 Ctrl+Alt+1）を押してください。保存すると数秒で使えるようになります。</div>
+  <div id="hkList"></div>
+  <datalist id="hkPages"></datalist>
+</dialog>
 
 <dialog id="usageDlg">
   <div class="udhead">
@@ -855,6 +876,60 @@ function renderGrid() {
   $("overflow").textContent = hidden ? `⚠ このページには表示されないボタンが ${hidden} 個あります（グリッド外 / ページ切替マスの下）。列・行を増やすか移動してください。` : "";
 }
 
+// ---- PC のホットキー (hotkeys.json。プロファイルに関係なく PC 全体で 1 つ) ----
+let hk = { hotkeys: [] }, hkStatus = [], hkSaved = "";
+const HK_DO = { page: "ページを表示", next: "次のページ", prev: "前のページ", profile: "プロファイルに切り替え", wake: "画面を点ける" };
+// keydown → "ctrl+alt+1" (サーバーのキー名に合わせる)
+function hkCombo(e) {
+  const c = e.code;
+  let k = /^Key[A-Z]$/.test(c) ? c.slice(3).toLowerCase() : /^Digit\d$/.test(c) ? c.slice(5) : /^Numpad\d$/.test(c) ? null : /^F\d{1,2}$/.test(c) ? c.toLowerCase()
+    : ({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown",
+         Insert: "insert", Delete: "delete", Space: "space", Enter: "enter", Tab: "tab", Minus: "minus", Equal: "plus", Comma: "comma", Period: "period", Pause: null })[c];
+  if (!k) return null;
+  return [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "win", k].filter(Boolean).join("+");
+}
+async function loadHotkeys() {
+  try { const j = await (await fetch("/api/hotkeys")).json(); hk = j.config && Array.isArray(j.config.hotkeys) ? j.config : { hotkeys: [] }; hkStatus = j.status || []; } catch { }
+  hkSaved = JSON.stringify(hk);
+}
+function renderHotkeys() {
+  $("hkPages").innerHTML = cfg.pages.map((p, i) => `<option value="${esc(p.name)}">${i + 1}`).join("");
+  const dirtyHk = JSON.stringify(hk) !== hkSaved;
+  $("hkList").innerHTML = hk.hotkeys.length ? hk.hotkeys.map((h, i) => {
+    const st = !dirtyHk && hkStatus[i];
+    const arg = h.do === "page" ? `<input data-hk="page" data-i="${i}" list="hkPages" value="${esc(h.page)}" placeholder="ページ名（または番号）">`
+      : h.do === "profile" ? `<select data-hk="profile" data-i="${i}">${profiles.map(n => `<option ${n === h.profile ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>` : `<span></span>`;
+    return `<div class="hkrow">
+      <input class="hkkeys" data-i="${i}" readonly value="${esc(h.keys || "")}" placeholder="クリックしてキーを押す">
+      <select data-hk="do" data-i="${i}">${Object.entries(HK_DO).map(([k, v]) => `<option value="${k}" ${h.do === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+      ${arg}
+      <button class="btn danger" data-hkdel="${i}">削除</button>
+      ${st ? (st.error ? `<div class="hkerr">⚠ ${esc(st.error)}</div>` : `<div class="hkok">✓ 使えます</div>`) : ""}
+    </div>`;
+  }).join("") : `<div class="keyhelp">まだありません。「＋ 追加」で作れます。</div>`;
+  $("hkList").querySelectorAll(".hkkeys").forEach(el => el.onkeydown = e => {
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Backspace" || e.key === "Escape") { if (e.key === "Backspace") { hk.hotkeys[+el.dataset.i].keys = ""; el.value = ""; } return; }
+    const c = hkCombo(e); if (!c) return;
+    hk.hotkeys[+el.dataset.i].keys = c; el.value = c;
+  });
+  $("hkList").querySelectorAll("[data-hk]").forEach(el => el.onchange = el.oninput = () => {
+    const h = hk.hotkeys[+el.dataset.i], k = el.dataset.hk;
+    h[k] = el.value;
+    if (k === "do") { delete h.page; delete h.profile; if (h.do === "page") h.page = page().name; if (h.do === "profile") h.profile = profiles[0]; renderHotkeys(); }
+  });
+  $("hkList").querySelectorAll("[data-hkdel]").forEach(b => b.onclick = () => { hk.hotkeys.splice(+b.dataset.hkdel, 1); renderHotkeys(); });
+}
+async function saveHotkeys() {
+  const dup = hk.hotkeys.map(h => h.keys).filter((k, i, a) => k && a.indexOf(k) !== i);
+  if (dup.length) { alert(`同じキーが 2 回使われています: ${dup[0]}`); return; }
+  const r = await fetch("/api/hotkeys", { method: "POST", headers: { "X-Deck": "1", "Content-Type": "application/json" }, body: JSON.stringify(hk, null, 2) });
+  if (!r.ok) { alert("保存できませんでした: " + ((await r.json().catch(() => ({}))).error || r.status)); return; }
+  hkSaved = JSON.stringify(hk); hkStatus = [];
+  $("hkList").insertAdjacentHTML("afterbegin", `<div class="keyhelp">保存しました。登録の結果を確認中…</div>`);
+  setTimeout(async () => { await loadHotkeys(); if ($("hkDlg").open) renderHotkeys(); }, 3500);   // サーバーが 2〜3 秒ごとに読み直す
+}
+
 // ---- 使用状況 (押した回数・履歴) ----
 let usage = { counts: {}, recent: [] }, usageTimer = null;
 const usageOn = () => $("showUsage").checked;
@@ -1402,6 +1477,13 @@ $("q").oninput = renderPalette;
 $("undoBtn").onclick = undo;
 $("usageBtn").onclick = async () => { await openUsage(); setUsageTimer(); };
 $("uClose").onclick = () => $("usageDlg").close();
+$("hkBtn").onclick = async () => { await loadHotkeys(); renderHotkeys(); $("hkDlg").showModal(); };
+$("hkAdd").onclick = () => { hk.hotkeys.push({ keys: "", do: "next" }); renderHotkeys(); };
+$("hkSave").onclick = saveHotkeys;
+$("hkClose").onclick = () => {
+  if (JSON.stringify(hk) !== hkSaved && !confirm("保存していない変更があります。閉じますか？")) return;
+  $("hkDlg").close();
+};
 $("usageDlg").onclose = setUsageTimer;
 $("uScope").onchange = renderUsage;
 $("uClear").onclick = async () => {
@@ -1421,6 +1503,7 @@ setUsageTimer();
 $("redoBtn").onclick = redo;
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
+  if (document.querySelector("dialog[open]")) return;   // ダイアログ表示中はグリッドのショートカットを効かせない
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
   // 入力欄の中ではブラウザの普通の取り消しを使う
   if (!typing && (e.ctrlKey || e.metaKey)) {

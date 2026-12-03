@@ -591,6 +591,66 @@ function Switch-DeckProfile([string]$name, [switch]$Auto) {
     Write-Host "[プロファイル] 「$name」に切り替え" -ForegroundColor Cyan
 }
 
+# ---------------- PC のホットキー (hotkeys.json) ----------------
+#   { "hotkeys": [ { "keys": "ctrl+alt+1", "do": "page", "page": "main" }, { "keys": "ctrl+alt+right", "do": "next" }, ... ] }
+#   do: page (page = 名前か番号) / next / prev / profile (profile = 名前) / wake (画面を点ける)
+$script:HotkeyPath = Join-Path $Here 'hotkeys.json'
+$script:HotkeyStamp = $null
+$script:Hotkeys = @()
+
+# ファイルが変わったら登録し直す (登録は必ずこのスレッドで。押されたかは Invoke-Hotkeys で見る)
+function Update-Hotkeys {
+    $it = Get-Item -LiteralPath $script:HotkeyPath -ErrorAction SilentlyContinue
+    $stamp = if ($it) { $it.LastWriteTimeUtc } else { [DateTime]::MinValue }
+    if ($stamp -eq $script:HotkeyStamp) { return }
+    $script:HotkeyStamp = $stamp
+    [DeckHotkey]::Clear()
+    $script:Hotkeys = @()
+    $list = @()
+    if ($it) {
+        try { $list = @(([IO.File]::ReadAllText($script:HotkeyPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).hotkeys) }
+        catch { Write-Warning "hotkeys.json を読めません: $($_.Exception.Message)" }
+    }
+    $status = New-Object System.Collections.ArrayList
+    $id = 1
+    foreach ($h in $list) {
+        $err = if (-not $h -or -not $h.keys) { 'キーが空です' } else { [DeckHotkey]::Register($id, [string]$h.keys) }
+        if (-not $err) { $script:Hotkeys += [pscustomobject]@{ Id = $id; Hk = $h } }
+        [void]$status.Add(@{ keys = [string]$h.keys; error = $err })
+        $id++
+    }
+    $Shared.HotkeyStatus = ConvertTo-Json -InputObject @($status) -Compress
+    if ($list.Count) { Write-Host "[ホットキー] $($script:Hotkeys.Count) / $($list.Count) 件を登録" -ForegroundColor Cyan }
+}
+
+# 押されたホットキーを実行 ($writer が無い = 端末未接続: プロファイル切り替えだけ)
+function Invoke-Hotkeys($writer) {
+    foreach ($id in [DeckHotkey]::Poll()) {
+        $h = ($script:Hotkeys | Where-Object { $_.Id -eq $id } | Select-Object -First 1).Hk
+        if (-not $h) { continue }
+        Write-Host "[ホットキー] $($h.keys) → $($h.do)" -ForegroundColor Magenta
+        try {
+            $cmd = $null
+            switch ([string]$h.do) {
+                'page' {
+                    $pages = @($script:Cfg.Obj.pages)
+                    $n = -1
+                    for ($k = 0; $k -lt $pages.Count; $k++) { if ([string]$pages[$k].name -eq [string]$h.page) { $n = $k; break } }
+                    if ($n -lt 0 -and "$($h.page)" -match '^\d+$') { $n = [int]$h.page - 1 }   # 番号は 1 から
+                    if ($n -lt 0 -or $n -ge $pages.Count) { throw "ページ「$($h.page)」がありません (プロファイル「$($script:ProfileName)」)" }
+                    $cmd = "PAGE $n"
+                }
+                'next' { $cmd = 'PAGE +1' }
+                'prev' { $cmd = 'PAGE -1' }
+                'wake' { $cmd = 'PAGE .' }
+                'profile' { Switch-DeckProfile ([string]$h.profile); $cmd = 'PAGE .' }
+                default { throw "知らない動作: $($h.do)" }
+            }
+            if ($cmd -and $writer) { Send-Line $writer $cmd }
+        } catch { Write-Warning "[ホットキー] $($_.Exception.Message)" }
+    }
+}
+
 # エディタの「端末に表示」で切り替えられた時
 function Sync-ActiveProfile {
     $want = $Shared.ActiveProfile
@@ -629,6 +689,7 @@ function Connect-DeckClient($client) {
     $nextUsageSave = Get-Date
     $script:NextTimeOnly = [DateTime]::MinValue
     while ($true) {
+        Invoke-Hotkeys $writer   # PC のホットキー (押されていなければすぐ戻る)
         if ((Get-Date) -ge $nextLive) {
             $nextLive = (Get-Date).AddSeconds(1)
             if ($script:Cfg.Live -and (Get-Date) -ge $nextWeather) { $nextWeather = (Get-Date).AddSeconds(30); Update-Weather }
@@ -647,7 +708,7 @@ function Connect-DeckClient($client) {
         }
         if ((Get-Date) -ge $nextSmart) {
             $nextSmart = (Get-Date).AddMilliseconds(300)
-            if ((Get-Date) -ge $nextProfRules) { $nextProfRules = (Get-Date).AddSeconds(2); Update-ProfileRules }   # エディタでの変更を拾う
+            if ((Get-Date) -ge $nextProfRules) { $nextProfRules = (Get-Date).AddSeconds(2); Update-ProfileRules; Update-Hotkeys }   # エディタでの変更を拾う
             $fgChanged = Update-Foreground
             Update-SmartProfile $fgChanged   # 先にプロファイル (切り替わったら次のループで新しい配置)
             $sp = Get-SmartPage $fgChanged
@@ -773,7 +834,8 @@ Write-Host "ボタンはエディタで保存すると即反映されます。"
 $nextSync = [DateTime]::MinValue
 try {
     while ($true) {
-        if ((Get-Date) -ge $nextSync) { Sync-Device; Sync-ActiveProfile; $nextSync = (Get-Date).AddSeconds(3) }
+        if ((Get-Date) -ge $nextSync) { Sync-Device; Sync-ActiveProfile; Update-Hotkeys; $nextSync = (Get-Date).AddSeconds(3) }
+        Invoke-Hotkeys $null   # 端末がつながっていない間も、プロファイルの切り替えは効く
         if (-not $listener.Pending()) { Start-Sleep -Milliseconds 200; continue }
         $client = $listener.AcceptTcpClient()
         try { Connect-DeckClient $client }
