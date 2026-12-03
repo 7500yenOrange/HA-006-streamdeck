@@ -470,6 +470,17 @@ public static class DeckSys {
     // ソケット等のハンドルを子プロセスに引き継がせない (adb のデーモンなどがポートを握ったまま残るのを防ぐ)
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
     public static void NoInherit(IntPtr h) { SetHandleInformation(h, 1 /* HANDLE_FLAG_INHERIT */, 0); }
+
+    // クリップボード: 変わるたびに増える番号 (安く変化を調べられる) と、文字の書き込み (どのスレッドからでも)
+    [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+    public static uint ClipSeq() { return GetClipboardSequenceNumber(); }
+    public static void SetClipText(string s) {
+        Exception err = null;
+        var t = new Thread(() => { try { System.Windows.Forms.Clipboard.SetText(s); } catch (Exception e) { err = e; } });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start(); t.Join(3000);
+        if (err != null) throw err;
+    }
 }
 
 // PC 全体で効くホットキー (RegisterHotKey)。登録したスレッドで Poll() する
@@ -583,7 +594,7 @@ public static class DeckIcon {
         } finally { DeleteObject(h); }
     }
 }
-'@ -ReferencedAssemblies System.Drawing, System.Web.Extensions
+'@ -ReferencedAssemblies System.Drawing, System.Web.Extensions, System.Windows.Forms
 }
 
 $script:StartApps = $null
@@ -846,6 +857,8 @@ function New-DeckShared {
             MediaJson  = $null                           # 再生中の曲 (media.ps1 が更新)
             MediaArtId = ''
             MediaArt   = $null                           # ジャケット (base64 JPEG)
+            Clips      = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))   # コピーした文字 (新しい順、最大 20。メモリだけ)
+            ClipIgnore = $null                           # 履歴から貼り付けた時の文字 (履歴の順番を変えない)
         })
 }
 
@@ -1028,6 +1041,15 @@ function Invoke-DeckAction($a) {
                 if ($st.Level -lt 0) { throw "$($a.app) の音声がありません (音を出したことがあるアプリだけ調整できます)" }
                 Set-DeckMute $a (-not $st.Mute)
             }
+        }
+        'clip' {
+            # クリップボード履歴: n 番目に新しくコピーした文字を貼り付け (paste: false ならコピーだけ)
+            $n = [Math]::Max(1, [int]$a.n)
+            if ($Shared.Clips.Count -lt $n) { throw "履歴 $n はまだありません (PC で文字をコピーすると増えます)" }
+            $t = [string]$Shared.Clips[$n - 1]
+            $Shared.ClipIgnore = $t
+            [DeckSys]::SetClipText($t)
+            if ($a.paste -ne $false) { Start-Sleep -Milliseconds 80; [DeckInput]::Keys('ctrl+v') }
         }
         'none' { }   # 何もしない (ライブ表示だけのボタンなど)
         'sound' {

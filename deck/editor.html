@@ -81,6 +81,11 @@
   .cell .tgl { position: absolute; top: 4%; right: 8%; font-size: 13cqh; opacity: .85; pointer-events: none; }
   .cell .ucount { position: absolute; bottom: 4%; right: 6%; font-size: 10cqh; font-weight: 700; background: rgba(0,0,0,.55); color: #fde68a; border-radius: 6px; padding: 0 5px; pointer-events: none; }
   .cell.unused { opacity: .35; }
+  #emojiDlg { width: min(720px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  #emojiDlg::backdrop { background: rgba(0,0,0,.45); }
+  #emojiGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 4px; max-height: 52vh; overflow: auto; margin: 8px 0; }
+  #emojiGrid button { font-size: 24px; height: 44px; border: 1px solid transparent; border-radius: 8px; background: transparent; cursor: pointer; }
+  #emojiGrid button:hover { border-color: var(--accent); background: var(--accent-soft); }
   #hkDlg { width: min(820px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   #hkDlg::backdrop { background: rgba(0,0,0,.45); }
   .hkrow { display: grid; grid-template-columns: 190px 170px 1fr auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -212,6 +217,18 @@
   <section class="panel" id="inspector"></section>
 </main>
 
+<dialog id="emojiDlg">
+  <div class="udhead">
+    <b>絵文字を探す</b>
+    <input id="emojiQ" placeholder="例: 音、マイク、カメラ、保存、矢印…" style="flex:1">
+    <button class="btn" id="emojiNone" title="絵文字アイコンを外す">なし</button>
+    <button class="btn" id="emojiClose">閉じる</button>
+  </div>
+  <div id="emojiCats" class="ptabs"></div>
+  <div id="emojiGrid"></div>
+  <div class="keyhelp">端末 (Android 6) で表示できる絵文字だけ並べています。クリックで決定。</div>
+</dialog>
+
 <dialog id="hkDlg">
   <div class="udhead">
     <b>⌨ PC のホットキー</b>
@@ -249,6 +266,7 @@ const PRESETS = [
   { label: "音量 ＋", icon: "🔊", color: "#059669", action: { type: "keys", keys: "volume_up" } },
   { label: "ミュート", icon: "🔇", color: "#b91c1c", action: { type: "keys", keys: "volume_mute" } },
   { label: "ミュート", icon: "🔊", color: "#374151", action: { type: "mute", device: "speaker" }, toggle: { label: "ミュート中", icon: "🔇", color: "#b91c1c" } },
+  { label: "", color: "#1f2937", action: { type: "clip", n: 1 }, _name: "クリップボード履歴" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "speaker" }, _name: "音量スライダー" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "mic" }, _name: "マイク音量スライダー" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "app", app: "chrome" }, _name: "アプリの音量スライダー" },
@@ -280,7 +298,7 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", volume: "音量スライダー (全体 / マイク / アプリ別)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", volume: "音量スライダー (全体 / マイク / アプリ別)", clip: "クリップボード履歴を貼り付け", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
 const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", obs: "OBS", powershell: "PowerShell" };
 const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, obs: { op: "record" }, powershell: { command: "" } };
@@ -839,6 +857,9 @@ function renderGrid() {
       if (b.action && b.action.type === "timer") {
         // タイマーの見本 (端末では数える)
         h += `<div class="live-main">${fmtSec(b.action.sec ?? 180)}</div><div class="lbl">${esc(f.label || "タップで開始")}</div><div class="live-bar"><span style="width:100%;background:#9ca3af"></span></div>`;
+      } else if (b.action && b.action.type === "clip") {
+        // クリップボード履歴の見本 (端末ではコピーした文字)
+        h += `<div class="klg">${esc(f.label || "📋 " + (b.action.n ?? 1))}</div><div class="lbl" style="opacity:.6">コピーした文字</div>`;
       } else if (b.action && b.action.type === "volume") {
         // 音量スライダーの見本 (端末では今の音量を塗りつぶし)
         const a = b.action, sub = f.label || (a.device === "mic" ? "マイク" : a.device === "app" ? (a.app || "アプリ") : "音量");
@@ -877,6 +898,28 @@ function renderGrid() {
   const hidden = arr.slice(C * R).filter(Boolean).length + (navOn() && arr[navIndex()] ? 1 : 0);
   $("overflow").textContent = hidden ? `⚠ このページには表示されないボタンが ${hidden} 個あります（グリッド外 / ページ切替マスの下）。列・行を増やすか移動してください。` : "";
 }
+
+// ---- 絵文字ピッカー (日本語の名前で探せる。端末 = Android 6 で出るものだけ) ----
+const EMOJI = {
+  "よく使う": "🔊 音 スピーカー 音量 大|🔉 音量 小 下げる|🔇 ミュート 消音|🎤 マイク 声 録音|🔕 通知オフ ミュート|🔔 ベル 通知 鈴|🎧 ヘッドホン イヤホン|📷 カメラ 写真 スクショ|📹 ビデオ 録画 カメラ|🎥 映画 撮影 カメラ|💾 保存 セーブ フロッピー|📋 クリップボード コピー 貼り付け|📄 書類 ファイル 貼り付け|📁 フォルダ|📂 フォルダ 開く|✏ 鉛筆 編集 書く|✂ はさみ 切り取り カット|🔒 ロック 鍵 施錠|🔓 解錠 ロック解除|🔑 鍵 キー パスワード|⚙ 設定 歯車|🔍 検索 虫眼鏡 探す|🌐 ウェブ 地球 インターネット ブラウザ|💻 パソコン PC ノート|⌨ キーボード ショートカット|📱 スマホ 携帯 電話",
+  "再生・操作": "▶ 再生 開始 スタート|⏭ 次 スキップ 次の曲|⏮ 前 戻る 前の曲|⏩ 早送り 進む|⏪ 巻き戻し 戻る|🔁 リピート 繰り返し|🔂 一曲リピート|🔀 シャッフル ランダム|⏏ 取り出し イジェクト|🔼 上 増やす|🔽 下 減らす|⬆ 上 矢印|⬇ 下 矢印|⬅ 左 戻る 矢印|➡ 右 進む 矢印|↩ 戻す 元に戻す アンドゥ|↪ やり直し リドゥ|🔄 更新 再読み込み リロード|🔃 更新 回転|✅ 完了 チェック OK|❌ バツ 閉じる キャンセル|✖ 閉じる バツ|➕ プラス 追加 増やす|➖ マイナス 減らす|❓ 質問 ヘルプ|❗ 注意 重要|⚠ 警告 注意|🚫 禁止 不可|⛔ 進入禁止 ストップ|♻ リサイクル 再利用|🆗 OK|🆕 新しい 新規|🆙 アップ 更新",
+  "仕事・PC": "📧 メール 電子メール|✉ 手紙 メール 封筒|📨 受信 メール|📤 送信 アウトボックス|📥 受信 インボックス|📞 電話 通話|☎ 電話|📅 カレンダー 予定 日付|📆 カレンダー 日付|⏰ 目覚まし アラーム 時計|⏱ ストップウォッチ タイマー|⏲ タイマー|🕒 時計 時間|⌛ 砂時計 待つ|📊 グラフ 棒グラフ 統計|📈 グラフ 上昇 成長|📉 グラフ 下降|📌 ピン 固定|📎 クリップ 添付|🔗 リンク URL|📝 メモ ノート 書く|📓 ノート|📒 ノート 帳簿|📚 本 勉強|📖 本 読書|📦 箱 荷物 パッケージ|💡 アイデア 電球 ひらめき|🔦 懐中電灯 ライト|🔧 レンチ 工具 修理 設定|🔨 ハンマー 工具|⚡ 電気 雷 速い PowerShell|🔋 電池 バッテリー|🔌 プラグ 電源 コンセント|💰 お金 袋|💳 カード クレジット|📢 拡声器 アナウンス 告知|📣 メガホン 応援|💬 吹き出し チャット 会話|💭 考え 吹き出し|👥 人々 メンバー チーム|👤 人 ユーザー|🏠 家 ホーム|🏢 会社 ビル オフィス",
+  "メディア・配信": "🎵 音楽 音符|🎶 音楽 音符|🎼 楽譜|🎹 ピアノ 鍵盤|🎸 ギター|🎺 トランペット|🎻 バイオリン|📻 ラジオ|📺 テレビ TV|🎬 映画 カチンコ 撮影|📡 アンテナ 配信 通信|🔴 赤 録画中 ライブ 配信中|⚫ 黒 丸|⚪ 白 丸|🎮 ゲーム コントローラー|👾 ゲーム インベーダー|🎲 サイコロ ランダム|🎯 的 ダーツ 目標|🏆 トロフィー 優勝|🎨 絵 パレット デザイン",
+  "記号・顔": "⭐ 星 お気に入り|🌟 星 キラキラ|✨ キラキラ|❤ ハート 好き|💔 失恋|💯 100点 満点|🔥 炎 人気 熱い|💥 爆発|💤 睡眠 眠い スリープ|👍 いいね グッド|👎 ダメ バッド|👏 拍手|🙏 お願い 感謝|👋 手を振る バイバイ こんにちは|✋ 手 ストップ|👀 目 見る|😀 笑顔 にっこり|😂 笑い 爆笑|😊 にこにこ|😎 サングラス かっこいい|😍 ハート目 好き|😴 寝る 眠い|😭 泣く|😡 怒る|😱 驚き 恐怖|😇 天使|👻 おばけ|💀 ドクロ|🐱 猫 ねこ|🐶 犬 いぬ|🐧 ペンギン|🐟 魚|☕ コーヒー 休憩 カフェ|🍵 お茶|🍺 ビール 乾杯|🍕 ピザ|🍙 おにぎり|🍰 ケーキ",
+  "天気・自然": "☀ 晴れ 太陽|⛅ 晴れ時々曇り|☁ 曇り 雲|☔ 雨 傘|❄ 雪 寒い|⚡ 雷|🌙 月 夜 ナイト|🌈 虹|🌊 波 海|🔥 火|🌸 桜 花|🌻 ひまわり|🍀 四つ葉 幸運|🌲 木 森|🌍 地球|🚀 ロケット 起動 打ち上げ|✈ 飛行機|🚗 車|🚃 電車|🚲 自転車|🏃 走る 急ぐ|📍 場所 ピン 位置",
+};
+const EMOJI_LIST = Object.entries(EMOJI).flatMap(([cat, s]) => s.split("|").map(x => { const [e, ...k] = x.split(" "); return { e, k: k.join(" "), cat }; }));
+let emojiCat = "よく使う", emojiPick = null;
+function renderEmoji() {
+  const q = $("emojiQ").value.trim().toLowerCase();
+  $("emojiCats").innerHTML = Object.keys(EMOJI).map(c => `<button class="tab ${!q && c === emojiCat ? "on" : ""}" data-ecat="${c}">${c}</button>`).join("");
+  $("emojiCats").querySelectorAll("[data-ecat]").forEach(t => t.onclick = () => { emojiCat = t.dataset.ecat; $("emojiQ").value = ""; renderEmoji(); });
+  const seen = new Set();
+  const hits = EMOJI_LIST.filter(x => (q ? x.k.toLowerCase().includes(q) || x.e === q : x.cat === emojiCat) && !seen.has(x.e) && seen.add(x.e));
+  $("emojiGrid").innerHTML = hits.length ? hits.map(x => `<button type="button" title="${esc(x.k)}" data-emo="${esc(x.e)}">${x.e}</button>`).join("") : `<div class="keyhelp">見つかりません。別の言葉で探してください。</div>`;
+  $("emojiGrid").querySelectorAll("[data-emo]").forEach(b => b.onclick = () => { $("emojiDlg").close(); if (emojiPick) emojiPick(b.dataset.emo); });
+}
+function openEmoji(pick) { emojiPick = pick; $("emojiQ").value = ""; renderEmoji(); $("emojiDlg").showModal(); $("emojiQ").focus(); }
 
 // ---- PC のホットキー (hotkeys.json。プロファイルに関係なく PC 全体で 1 つ) ----
 let hk = { hotkeys: [] }, hkStatus = [], hkSaved = "";
@@ -1182,7 +1225,7 @@ function faceHtml(o, base) {
   return field("ラベル（改行可）", `<textarea data-f="label" rows="2"${ph("label")}>${esc(o.label)}</textarea>`) +
     imageFieldHtml(o, base) +
     field("ライブ表示（アイコンの代わりに値を出し続ける）", `<select data-f="live"><option value="">なし</option>${Object.entries(LIVE_KINDS).map(([k, v]) => `<option value="${k}" ${o.live === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
-    field("絵文字アイコン", `<input data-f="icon" value="${esc(o.icon)}"${base ? ph("icon") : ` placeholder="例: 🔊"`}>`) +
+    field("絵文字アイコン", `<div class="row"><input data-f="icon" id="iconInput" value="${esc(o.icon)}"${base ? ph("icon") : ` placeholder="例: 🔊"`}><button class="btn" type="button" id="emojiBtn" title="名前で探す">🔍 探す</button></div>`) +
     field("Windows アイコン（アプリ名 / exe パス）", `<input data-f="appIcon" list="al-icon" value="${esc(o.appIcon)}" placeholder="${base ? "空欄なら状態1と同じ" : "空欄なら起動アプリのアイコン"}">${appOptions("al-icon")}`) +
     `<div class="field"><label>色</label><div class="row">
       <input type="color" data-f="color" value="${hex(o.color, hex(base && base.color, "#2b2f3a"))}"> 背景
@@ -1203,6 +1246,12 @@ function actionHtml(a) {
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
+    case "clip":
+      act = field("何番目にコピーしたもの", `<div class="row"><input type="number" data-a="n" min="1" max="20" value="${a.n ?? 1}" style="width:80px"> 番目（1 = 最後にコピーした文字）</div>`) +
+        `<label class="row" style="margin-bottom:8px"><input type="checkbox" id="clipPaste" ${a.paste !== false ? "checked" : ""}> そのまま貼り付ける（オフ = コピーし直すだけ）</label>` +
+        `<div class="keyhelp">PC でコピーした文字を新しい順に 20 件まで覚え、端末のボタンに中身を表示します（PC のメモリだけで、ファイルには残しません）。パスワード管理ソフトなど「履歴に残さない」とされたコピーは記録しません。</div>`;
+      if (a.n == null) a.n = 1;
+      break;
     case "volume": {
       const dev = a.device || "speaker";
       act = field("対象", `<select data-a="device">${[["speaker", "PC 全体の音量（スピーカー）"], ["mic", "マイクの音量"], ["app", "アプリごとの音量（音量ミキサー）"]].map(([k, v]) => `<option value="${k}" ${dev === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
@@ -1299,6 +1348,9 @@ function bindAction(box, a, setNew, face) {
     a.sec = Math.max(1, (Math.max(0, +tm.value || 0)) * 60 + Math.min(59, Math.max(0, +ts.value || 0)));
     markDirty(); renderGrid();
   };
+  const cp = $("clipPaste");
+  if (cp) cp.onchange = () => { if (cp.checked) delete a.paste; else a.paste = false; markDirty(); };
+  if (a.type === "clip" && a.n != null) a.n = Math.max(1, Math.min(20, Math.round(+a.n || 1)));
   const vt = $("volTap");
   if (vt) vt.onchange = () => { if (vt.value) a.level = 30; else delete a.level; markDirty(); renderInspector(); };
   if (a.type === "volume" && !audioApps.length) loadAudioApps();
@@ -1413,7 +1465,8 @@ function renderInspector() {
   const a = second ? (tg.action || b.action) : b.action;
 
   box.innerHTML = `<h2>ボタン #${sel + 1}</h2>${kindTabs}
-    <label class="row" style="margin-bottom:10px"><input type="checkbox" id="isToggle" ${tg ? "checked" : ""}> トグル（押すたびに 2 つの状態を切り替え）</label>
+    <label class="row" style="margin-bottom:4px"><input type="checkbox" id="isToggle" ${tg ? "checked" : ""}> トグル（押すたびに 2 つの状態を切り替え）</label>
+    <label class="row" style="margin-bottom:10px" title="ロック・配信終了など大事なボタンに"><input type="checkbox" id="isConfirm" ${b.confirm ? "checked" : ""}> 押し間違い防止（1 回目で確認を出し、2 秒以内にもう一度タップで実行）</label>
     ${tg ? `<div class="ptabs"><button class="tab ${editState === 0 ? "on" : ""}" data-st="0">状態1（最初）</button><button class="tab ${editState === 1 ? "on" : ""}" data-st="1">状態2（押した後）</button></div>
       <div class="keyhelp" style="margin-bottom:10px">${syncNote(b) || "状態1で押す → 状態1の動作を実行して状態2の見た目へ。状態2で押す → 状態2の動作を実行して状態1へ戻ります。"}</div>` : ""}
     ${faceHtml(face, second ? b : null)}
@@ -1432,7 +1485,10 @@ function renderInspector() {
   });
   bindWeatherLoc(b);
   bindImage(face);
+  const eb = $("emojiBtn");
+  if (eb) eb.onclick = () => openEmoji(v => { const inp = $("iconInput"); inp.value = v; inp.dispatchEvent(new Event("input")); });
   if (!sameAction) bindAction(box, a, na => { if (second) tg.action = na; else b.action = na; }, face);
+  $("isConfirm").onchange = e => { if (e.target.checked) b.confirm = true; else delete b.confirm; markDirty(); renderGrid(); };
   $("isToggle").onchange = e => {
     if (e.target.checked) { b.toggle = { label: (b.label || "") + " OFF" }; editState = 1; }
     else { delete b.toggle; editState = 0; }
@@ -1479,6 +1535,9 @@ $("q").oninput = renderPalette;
 $("undoBtn").onclick = undo;
 $("usageBtn").onclick = async () => { await openUsage(); setUsageTimer(); };
 $("uClose").onclick = () => $("usageDlg").close();
+$("emojiQ").oninput = renderEmoji;
+$("emojiClose").onclick = () => $("emojiDlg").close();
+$("emojiNone").onclick = () => { $("emojiDlg").close(); if (emojiPick) emojiPick(""); };
 $("hkBtn").onclick = async () => { await loadHotkeys(); renderHotkeys(); $("hkDlg").showModal(); };
 $("hkAdd").onclick = () => { hk.hotkeys.push({ keys: "", do: "next" }); renderHotkeys(); };
 $("hkSave").onclick = saveHotkeys;

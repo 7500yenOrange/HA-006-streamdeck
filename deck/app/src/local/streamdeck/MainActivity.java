@@ -676,6 +676,26 @@ public class MainActivity extends Activity {
                     p.setStyle(Paint.Style.FILL);
                 }
 
+                if (armedKey != null && now < armedUntil && armedKey.equals(addr(page, pathStr(), i))) {
+                    // 押し間違い防止: 確認待ち (オレンジの枠 + 案内)
+                    p.setColor(0xF01F1300);
+                    cv.drawRoundRect(r, rad, rad, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(m * 0.05f);
+                    p.setColor(0xFFF59E0B);
+                    cv.drawRoundRect(r, rad, rad, p);
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(0xFFFDE68A);
+                    p.setTextAlign(Paint.Align.CENTER);
+                    p.setFakeBoldText(true);
+                    String lbl = str(b, null, "label");
+                    String msg = (lbl == null || lbl.isEmpty() ? "" : ellipsize(lbl.replace("\n", " "), 8) + "\n") + "もう一度\nタップで実行";
+                    p.setTextSize(fit(msg, r.width() * 0.88f, r.height() * 0.17f));
+                    drawLines(cv, msg, r.centerX(), r.centerY());
+                    p.setFakeBoldText(false);
+                    continue;
+                }
+
                 // 左上の小さな印: 2回タップ (2×) / 長押し (長) の動作があるボタン
                 String marks = (b.optJSONObject("double") != null ? "2× " : "") + (b.optJSONObject("hold") != null ? "長" : "");
                 if (!marks.isEmpty()) {
@@ -708,6 +728,7 @@ public class MainActivity extends Activity {
                 p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));
                 if (isTimer(b)) { drawTimer(cv, i, b, str(b, t, "label"), m, rad); continue; }
                 if (isVol(b)) { drawVol(cv, b, i, str(b, t, "label"), m, rad); continue; }
+                if (isClip(b)) { drawClip(cv, b, str(b, t, "label"), m); continue; }
                 String liveKind = str(b, t, "live");
                 if ("media".equals(liveKind)) { drawMedia(cv, str(b, t, "label"), m, rad); hasLive = true; continue; }
                 if (liveKind != null && !liveKind.isEmpty()) {
@@ -1007,6 +1028,63 @@ public class MainActivity extends Activity {
             p.setColor(0xDDFFFFFF);
             p.setTextSize(m * 0.12f);
             cv.drawText(md.optBoolean("playing") ? "▶" : "❚❚", r.right - m * 0.12f, r.top + m * 0.17f, p);
+        }
+
+        // ---- クリップボード履歴 ("action": { "type": "clip", "n": 1 }) ----
+        boolean isClip(JSONObject b) {
+            JSONObject a = b == null ? null : b.optJSONObject("action");
+            return a != null && "clip".equals(a.optString("type"));
+        }
+
+        // 幅に合わせて折り返し (最大 maxLines 行、はみ出しは …)
+        String wrapClip(String s, float maxW, int maxLines) {
+            StringBuilder out = new StringBuilder();
+            int lines = 0, start = 0;
+            s = s.replace("\r", "").replace("\t", " ");
+            while (start < s.length() && lines < maxLines) {
+                int nl = s.indexOf('\n', start);
+                int end = nl < 0 ? s.length() : nl;
+                int cut = start + p.breakText(s, start, end, true, maxW, null);
+                if (cut <= start) cut = start + 1;
+                boolean last = lines == maxLines - 1;
+                String line = s.substring(start, cut);
+                boolean more = cut < s.length();
+                if (last && more) line = line.length() > 1 ? line.substring(0, line.length() - 1) + "…" : "…";
+                if (lines > 0) out.append('\n');
+                out.append(line);
+                lines++;
+                start = cut < end ? cut : end + 1;
+            }
+            return out.toString();
+        }
+
+        void drawClip(Canvas cv, JSONObject b, String label, float m) {
+            JSONObject a = b.optJSONObject("action");
+            int n = Math.max(1, a == null ? 1 : a.optInt("n", 1));
+            JSONArray cl = live == null ? null : live.optJSONArray("clips");
+            String text = cl != null && cl.length() >= n ? cl.optString(n - 1, "") : "";
+            // 左上: 📋 番号 (またはラベル)
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setColor(0xAAFFFFFF);
+            p.setTextSize(m * 0.11f);
+            String head = label != null && !label.isEmpty() ? label.replace("\n", " ") : "📋 " + n;
+            cv.drawText(ellipsize(head, 12), r.left + m * 0.08f, r.top + m * 0.16f, p);
+            float pad = m * 0.08f, top = r.top + m * 0.24f;
+            if (text.isEmpty()) {
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setColor(0x77FFFFFF);
+                p.setTextSize(m * 0.12f);
+                drawLines(cv, "（空）", r.centerX(), r.centerY() + m * 0.05f);
+                return;
+            }
+            p.setColor(Color.WHITE);
+            p.setTextSize(m * 0.12f);
+            float lh = p.getFontSpacing();
+            int maxLines = Math.max(1, (int) ((r.bottom - pad - top) / lh));
+            String w = wrapClip(text, r.width() - pad * 2, maxLines);
+            float y = top - p.ascent();
+            for (String line : w.split("\n")) { cv.drawText(line, r.left + pad, y, p); y += lh; }
+            p.setTextAlign(Paint.Align.CENTER);
         }
 
         String ellipsize(String s, int n) { return s.length() <= n ? s : s.substring(0, n - 1) + "…"; }
@@ -1583,9 +1661,27 @@ public class MainActivity extends Activity {
 
         void trigger(int i) { trigger(i, "tap"); }
 
+        // ---- 押し間違い防止 ("confirm": true): 1回目で「もう一度タップ」、2秒以内にもう一度で実行 ----
+        String armedKey;
+        long armedUntil;
+
+        boolean confirmFirst(int i, JSONObject b, String kind) {
+            if (!kind.equals("tap") || !b.optBoolean("confirm")) return false;
+            String k = addr(page, pathStr(), i);
+            long now = SystemClock.uptimeMillis();
+            if (k.equals(armedKey) && now < armedUntil) { armedKey = null; return false; }   // 2回目 → 実行
+            armedKey = k;
+            armedUntil = now + 2000;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            invalidate();
+            postInvalidateDelayed(2050);
+            return true;
+        }
+
         void trigger(int i, String kind) {
             JSONObject b = buttons().optJSONObject(i);
             if (b == null) return;
+            if (confirmFirst(i, b, kind)) return;
             // タイマー: タップ = 開始 / 一時停止、長押し = リセット (端末だけで数える)
             if (isTimer(b) && (kind.equals("tap") || (kind.equals("hold") && b.optJSONObject("hold") == null))) {
                 handleTimer(i, b, kind.equals("hold"));

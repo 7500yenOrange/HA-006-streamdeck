@@ -47,6 +47,8 @@ function Initialize-DeckButtons($list, [int]$pi, [string]$path) {
             $btn | Add-Member -NotePropertyName sync -NotePropertyValue $src -Force
             [void]$script:RcSync.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Source = $src })
         }
+        # クリップボード履歴のボタンがあれば、履歴の文字を LIVE で送る
+        if ($btn.action.type -eq 'clip') { $script:RcClip = $true; $script:RcLive = $true }
         # 音量スライダー: 今の音量を端末へ送る
         if ($btn.action.type -eq 'volume') {
             [void]$script:RcVol.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Act = $btn.action })
@@ -97,6 +99,7 @@ function Read-DeckConfig {
     $script:RcSync = New-Object System.Collections.ArrayList
     $script:RcRun = New-Object System.Collections.ArrayList
     $script:RcVol = New-Object System.Collections.ArrayList
+    $script:RcClip = $false
     $script:RcLive = $false
     $script:RcWlocs = @{}
     $pi = 0
@@ -110,6 +113,7 @@ function Read-DeckConfig {
         Sync  = $script:RcSync.ToArray()
         Run   = $script:RcRun.ToArray()
         Vol   = $script:RcVol.ToArray()
+        Clip  = $script:RcClip
         Live  = $script:RcLive
         WeatherLocs = $script:RcWlocs
         Stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
@@ -168,6 +172,10 @@ function Send-Live($writer) {
         cpu = [DeckSys]::Cpu()
         mem = [DeckSys]::Mem()
         w   = $w
+    }
+    # クリップボード履歴 (ボタンがある時だけ。表示用に先頭 80 文字まで)
+    if ($script:Cfg.Clip) {
+        $o.clips = @(@($Shared.Clips.ToArray()) | Select-Object -First 20 | ForEach-Object { $s = ([string]$_).Trim(); if ($s.Length -gt 80) { $s.Substring(0, 80) } else { $s } })
     }
     # 再生中の曲 (ジャケットは変わった時だけ別に送る)
     $mj = $Shared.MediaJson
@@ -255,6 +263,7 @@ function Start-DeckJob($act, [string]$label) {
     $rs = [runspacefactory]::CreateRunspace()
     $rs.ApartmentState = 'STA'
     $rs.Open()
+    $rs.SessionStateProxy.SetVariable('Shared', $Shared)   # クリップボード履歴などの共有データ
     $ps = [powershell]::Create()
     $ps.Runspace = $rs
     [void]$ps.AddScript('param($common, $a) . $common; Invoke-DeckAction $a').AddArgument((Join-Path $Here 'common.ps1')).AddArgument($act)
@@ -846,6 +855,15 @@ $mdPs = [powershell]::Create()
 $mdPs.Runspace = $mdRs
 [void]$mdPs.AddCommand((Join-Path $Here 'media.ps1')).AddParameter('Shared', $Shared)
 $null = $mdPs.BeginInvoke()
+
+# クリップボード履歴を取るスレッド (クリップボードは STA が必要)
+$cbRs = [runspacefactory]::CreateRunspace()
+$cbRs.ApartmentState = 'STA'
+$cbRs.Open()
+$cbPs = [powershell]::Create()
+$cbPs.Runspace = $cbRs
+[void]$cbPs.AddCommand((Join-Path $Here 'clip.ps1')).AddParameter('Shared', $Shared)
+$null = $cbPs.BeginInvoke()
 
 Write-Host "Stream Deck サーバー起動 (127.0.0.1:$Port)。Ctrl+C で終了。" -ForegroundColor Cyan
 Write-Host "ボタンはエディタで保存すると即反映されます。"
