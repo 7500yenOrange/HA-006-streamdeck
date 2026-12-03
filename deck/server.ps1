@@ -322,6 +322,13 @@ function Invoke-DeckLine([string]$line, $writer) {
     switch ($parts[0]) {
         'PING' { Send-Line $writer 'PONG' }
         'HELLO' { Write-Host "[接続] $($line.Substring(6))" -ForegroundColor Green }
+        'ANSWER' {
+            # 端末で AI の承認に答えた ("ANSWER id allow|deny")
+            if ($parts.Length -ge 3 -and $parts[2] -in 'allow', 'deny' -and $Shared.Approvals[$parts[1]] -eq 'wait') {
+                $Shared.Approvals[$parts[1]] = $parts[2]
+                Write-Host "[承認] $(if ($parts[2] -eq 'allow') { '許可' } else { '拒否' })" -ForegroundColor Magenta
+            }
+        }
         'TIMER' {
             # 端末のタイマーが 0 になった → PC で終了の音を鳴らす ("TIMER ページ 番号 [フォルダの位置]")
             $p = [int]$parts[1]; $b = [int]$parts[2]
@@ -732,8 +739,11 @@ function Connect-DeckClient($client) {
     $nextWeather = Get-Date
     $nextUsageSave = Get-Date
     $script:NextTimeOnly = [DateTime]::MinValue
+    $Shared.DeviceOn = $true
     while ($true) {
         Invoke-Hotkeys $writer   # PC のホットキー (押されていなければすぐ戻る)
+        $ask = $null
+        while ($Shared.AskOut.TryDequeue([ref]$ask)) { Send-Line $writer $ask }   # AI の承認の表示・取り消し
         if ((Get-Date) -ge $nextLive) {
             $nextLive = (Get-Date).AddSeconds(1)
             if ($script:Cfg.Live -and (Get-Date) -ge $nextWeather) { $nextWeather = (Get-Date).AddSeconds(30); Update-Weather }
@@ -903,7 +913,7 @@ try {
         $client = $listener.AcceptTcpClient()
         try { Connect-DeckClient $client }
         catch { Write-Host "[切断] $($_.Exception.Message)" -ForegroundColor Yellow }
-        finally { $client.Close(); Write-Host '[切断] 端末アプリとの接続が切れました' -ForegroundColor Yellow }
+        finally { $Shared.DeviceOn = $false; $client.Close(); Write-Host '[切断] 端末アプリとの接続が切れました' -ForegroundColor Yellow }
     }
 } finally {
     $listener.Stop()

@@ -1179,6 +1179,9 @@ function New-DeckShared {
             MediaArt   = $null                           # ジャケット (base64 JPEG)
             Clips      = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))   # コピーした文字 (新しい順、最大 20。メモリだけ)
             ClipIgnore = $null                           # 履歴から貼り付けた時の文字 (履歴の順番を変えない)
+            DeviceOn   = $false                          # 端末アプリがつながっているか
+            Approvals  = [hashtable]::Synchronized(@{})  # AI の承認待ち: id → 'wait' / 'allow' / 'deny'
+            AskOut     = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'   # 端末へ送る承認の表示・取り消し
         })
 }
 

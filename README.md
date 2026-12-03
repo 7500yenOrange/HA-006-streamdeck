@@ -269,6 +269,30 @@ OBS Studio 内蔵の WebSocket で操作します。
 - 配信中・録画中・表示中のシーンはボタンの色で分かります（トグル）
 - OBS が閉じていても、サーバーは 3 秒ごとに接続を試すだけで他に影響はありません
 
+### AI（Claude Code）の承認を端末で
+
+Claude Code が「このコマンドを実行していい？」と確認を求めた時に、その内容（コマンドや変更するファイル）を端末にポップアップで出し、「許可」「拒否」をタップで返せます。
+
+設定は Claude Code の `~/.claude/settings.json` に、確認のたびに `deck\approve-hook.ps1` を動かすフックを追加します（パスは置いた場所に合わせる）。
+
+```json
+{
+  "hooks": {
+    "PermissionRequest": [
+      { "matcher": "*", "hooks": [ {
+        "type": "command", "command": "powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "S:\\AI用\\HA-006_steamdeck\\deck\\approve-hook.ps1", "-Wait", "60"],
+        "timeout": 70, "statusMessage": "Stream Deck の端末で確認中…" } ] }
+    ]
+  }
+}
+```
+
+- 端末がつながっていない・サーバーが止まっている時は何もせず、いつもどおり PC の画面で確認が出ます
+- 端末で 60 秒（`-Wait`）答えなかった時は、端末の表示を閉じて PC の画面での確認に戻ります
+- 勝手に許可することはありません。許可するのは端末で「許可」を押した時だけです
+- やめる時は `settings.json` からこの `PermissionRequest` の部分を消します
+
 ---
 
 ## 10. 画面の明るさ・スリープ

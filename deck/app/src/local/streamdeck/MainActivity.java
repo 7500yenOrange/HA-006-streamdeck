@@ -149,7 +149,7 @@ public class MainActivity extends Activity {
             } finally {
                 try { s.close(); } catch (IOException ignored) { }
                 if (sock == s) { sock = null; out = null; }
-                ui.post(new Runnable() { public void run() { deck.setConnected(false); } });
+                ui.post(new Runnable() { public void run() { deck.setConnected(false); closeAllAsks(); } });
             }
             SystemClock.sleep(1000);
         }
@@ -232,6 +232,10 @@ public class MainActivity extends Activity {
                     } catch (NumberFormatException ignored) { }
                 } else if (cmd.equals("MSG")) {
                     toast(arg);
+                } else if (cmd.equals("ASK")) {
+                    showAsk(arg);
+                } else if (cmd.equals("ASKEND")) {
+                    closeAsk(arg.trim());
                 }
             }
         });
@@ -245,6 +249,69 @@ public class MainActivity extends Activity {
     }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    // ---------------- AI (Claude Code) の承認 ----------------
+    // PC の approve-hook.ps1 → サーバー → "ASK {id,title,detail}" で表示し、"ANSWER id allow|deny" で返す
+    final HashMap<String, android.app.AlertDialog> asks = new HashMap<String, android.app.AlertDialog>();
+    android.media.ToneGenerator askTone;
+
+    void showAsk(String json) {
+        final String id;
+        String title, detail;
+        try {
+            JSONObject o = new JSONObject(json);
+            id = o.getString("id");
+            title = o.optString("title", "AI の確認");
+            detail = o.optString("detail", "");
+        } catch (JSONException e) { return; }
+        if (asks.containsKey(id)) return;
+        wake();
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText(detail);
+        tv.setTextSize(17);
+        tv.setTextColor(Color.WHITE);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setPadding(40, 16, 40, 16);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("許可", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) { answerAsk(id, "allow"); }
+                })
+                .setNegativeButton("拒否", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) { answerAsk(id, "deny"); }
+                })
+                .setCancelable(false)
+                .create();
+        asks.put(id, dlg);
+        dlg.show();
+        dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextSize(24);
+        dlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextSize(24);
+        try {
+            if (askTone == null) askTone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 80);
+            askTone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 300);
+        } catch (RuntimeException ignored) { }
+    }
+
+    void answerAsk(String id, String d) {
+        asks.remove(id);
+        if (out == null) toast("PC に接続されていません (PC の画面で答えてください)");
+        else send("ANSWER " + id + " " + d);
+        hideUi();
+    }
+
+    void closeAsk(String id) {
+        android.app.AlertDialog d = asks.remove(id);
+        if (d != null) d.dismiss();
+        hideUi();
+    }
+
+    void closeAllAsks() {
+        for (android.app.AlertDialog d : asks.values()) d.dismiss();
+        asks.clear();
+    }
 
     // ---------------- 画面の明るさ・スリープ ("display" 設定) ----------------
     //  brightness: 通常の明るさ 0〜1 (未指定 = 端末の設定のまま)

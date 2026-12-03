@@ -258,6 +258,34 @@ function Invoke-EditorRequest($ctx) {
         'GET /api/rec' {
             Send-Text $ctx (ConvertTo-Json -InputObject @{ state = [DeckRec]::State; count = [DeckRec]::Count; left = [DeckRec]::Left } -Compress)
         }
+        # ---- AI (Claude Code) の承認を端末で行う (approve-hook.ps1 から呼ばれる) ----
+        'POST /api/approve' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            if (-not $Shared.DeviceOn) { Send-Text $ctx '{"id":null}'; return }   # 端末がない時は PC の画面で確認してもらう
+            $reader = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+            try { $o = $reader.ReadToEnd() | ConvertFrom-Json } catch { Send-Error $ctx 'JSON が読めません'; return }
+            $detail = [string]$o.detail
+            if ($detail.Length -gt 2000) { $detail = $detail.Substring(0, 2000) + ' …' }
+            $id = [guid]::NewGuid().ToString('N').Substring(0, 10)
+            $Shared.Approvals[$id] = 'wait'
+            $ask = @{ id = $id; title = [string]$o.title; detail = $detail }
+            $Shared.AskOut.Enqueue('ASK ' + (ConvertTo-Json -InputObject $ask -Compress))
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ id = $id } -Compress)
+        }
+        'GET /api/approve' {
+            # 返事を待つ (決まったら一度だけ返して消す)
+            $id = [string](Get-Query $ctx 'id')
+            $d = $Shared.Approvals[$id]
+            if ($d -eq 'allow' -or $d -eq 'deny') { $Shared.Approvals.Remove($id) }
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ decision = $d } -Compress)
+        }
+        'POST /api/approve/cancel' {
+            # 時間切れ・PC 側で答えた時は端末の表示を閉じる
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $id = [string](Get-Query $ctx 'id')
+            if ($id -match '^[0-9a-f]{10}$') { $Shared.Approvals.Remove($id); $Shared.AskOut.Enqueue("ASKEND $id") }
+            Send-Text $ctx '{"ok":true}'
+        }
         'GET /api/drives' {
             # ディスクの空き容量の候補 (内蔵・外付けのドライブ文字)
             $names = @([IO.DriveInfo]::GetDrives() | Where-Object { try { $_.IsReady -and $_.DriveType -in 'Fixed', 'Removable' } catch { $false } } | ForEach-Object { $_.Name.Substring(0, 1) })
