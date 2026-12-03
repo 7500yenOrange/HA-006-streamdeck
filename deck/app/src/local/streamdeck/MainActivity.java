@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.Build;
 import android.os.Bundle;
@@ -526,7 +527,27 @@ public class MainActivity extends Activity {
                 } else {
                     bm = images.get(page + ":" + i);
                 }
-                if (bm != null) {
+                // 自分の画像を「ボタン全体に表示」: 角丸に切り抜いて敷き詰め、ラベルは下に重ねる
+                JSONObject imgFace = t != null && t.has("image") ? t : b;
+                if (bm != null && imgFace.has("image") && imgFace.optBoolean("imageFill")) {
+                    cv.save();
+                    Path clip = new Path();
+                    clip.addRoundRect(r, rad, rad, Path.Direction.CW);
+                    cv.clipPath(clip);
+                    float sc = Math.max(r.width() / bm.getWidth(), r.height() / bm.getHeight());
+                    float dw = bm.getWidth() * sc, dh = bm.getHeight() * sc;
+                    ir.set(cx - dw / 2, r.centerY() - dh / 2, cx + dw / 2, r.centerY() + dh / 2);
+                    cv.drawBitmap(bm, null, ir, bp);
+                    if (i == pressed) { p.setColor(0x66000000); cv.drawRect(r, p); }
+                    if (!label.isEmpty()) {
+                        p.setColor(0x99000000);
+                        cv.drawRect(r.left, r.bottom - r.height() * 0.30f, r.right, r.bottom, p);
+                        p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));
+                        p.setTextSize(fit(label, r.width() * 0.9f, r.height() * 0.16f));
+                        drawLines(cv, label, cx, r.bottom - r.height() * 0.15f);
+                    }
+                    cv.restore();
+                } else if (bm != null) {
                     float s = r.height() * (label.isEmpty() ? 0.62f : 0.50f);
                     float cy = label.isEmpty() ? r.centerY() : r.top + r.height() * 0.40f;
                     ir.set(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2);

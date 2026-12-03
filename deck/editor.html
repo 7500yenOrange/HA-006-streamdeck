@@ -67,6 +67,9 @@
   .cell .lbl { font-size: 14cqh; text-align: center; white-space: pre-line; line-height: 1.1; padding: 0 4%; max-width: 100%; overflow: hidden; pointer-events: none; }
   .cell.only .lbl { font-size: 18cqh; }
   .cell.sel { border-color: #facc15; }
+  .cell.imgfill { background-size: cover !important; background-position: center !important; justify-content: flex-end; }
+  .cell.imgfill .lbl { width: 100%; max-width: none; background: rgba(0,0,0,.6); padding: 3% 4%; }
+  .imgthumb { width: 40px; height: 40px; object-fit: contain; border-radius: 6px; background: #0b0c10; }
   .cell .live-main { font-size: 28cqh; font-weight: 700; line-height: 1; pointer-events: none; white-space: nowrap; }
   .cell .live-bar { position: absolute; left: 12%; right: 12%; bottom: 9%; height: 4cqh; border-radius: 9px; background: rgba(255,255,255,.3); overflow: hidden; }
   .cell .live-bar span { display: block; height: 100%; background: #4ade80; }
@@ -376,7 +379,11 @@ function faceOf(b, st) {
     const own = t.appIcon || (t.action && t.action.type === "app" && t.action.name) || (t.action && t.action.type === "run" && !t.icon && t.action.path) || null;
     iconN = own || (t.icon ? null : iconN);
   }
-  return { label: pick("label"), icon: pick("icon"), color: pick("color"), textColor: pick("textColor"), iconName: iconN, live: pick("live") };
+  // 自分の画像: 状態2で画像を指定していればそれ、無ければ状態1の画像 (状態2に絵文字だけある時は使わない)
+  const imgFace = t && t.image ? t : (t && (t.icon || t.appIcon) ? null : b);
+  const image = imgFace && imgFace.image ? imgFace.image : null;
+  return { label: pick("label"), icon: pick("icon"), color: pick("color"), textColor: pick("textColor"), iconName: iconN, live: pick("live"),
+    image, imageFill: !!(image && imgFace.imageFill) };
 }
 function setBtn(arr, i, b) {
   while (arr.length <= i) arr.push(null);
@@ -588,8 +595,13 @@ function renderGrid() {
       c.style.background = f.color || "#2b2f3a";
       c.style.color = f.textColor || "#fff";
       c.draggable = true;
-      const n = f.iconName;
+      const n = f.image ? null : f.iconName;
       let h = b.toggle ? `<div class="tgl" title="トグル">${sel === i && editState === 1 ? "●" : "○"}</div>` : "";
+      if (f.image && f.imageFill) {
+        // ボタン全体に画像 (ラベルは下に重ねる)
+        c.style.backgroundImage = `url("${imageUrl(f.image)}")`;
+        c.classList.add("imgfill");
+      } else if (f.image) h += `<img src="${imageUrl(f.image)}" onerror="this.remove()">`;
       const marks = (b.double ? "2× " : "") + (b.hold ? "長" : "");
       if (marks) h += `<div class="klg" title="2回タップ / 長押しの動作あり">${marks.trim()}</div>`;
       if (f.live) {
@@ -599,9 +611,9 @@ function renderGrid() {
         if (s.bar) h += `<div class="live-bar"><span style="width:${s.bar}%"></span></div>`;
       } else {
         if (n) h += `<img src="${iconUrl(n)}" onerror="this.remove()">`;
-        else if (f.icon) h += `<div class="emoji">${esc(f.icon)}</div>`;
+        else if (f.icon && !f.image) h += `<div class="emoji">${esc(f.icon)}</div>`;
         if (f.label) h += `<div class="lbl">${esc(f.label)}</div>`;
-        if (!n && !f.icon) c.classList.add("only");
+        if (!n && !f.icon && !f.image) c.classList.add("only");
       }
       c.innerHTML = h;
       c.ondragstart = e => e.dataTransfer.setData("text/plain", JSON.stringify({ from: i, page: pageIdx }));
@@ -635,8 +647,45 @@ async function post(url, body) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+// ---- 自分の画像 ----
+const IMAGE_EXT = [".png", ".jpg", ".jpeg", ".gif", ".bmp"];
+const imageUrl = p => "/api/image?path=" + encodeURIComponent(p);
+async function uploadImage(file) {
+  const j = await post("/api/image?name=" + encodeURIComponent(file.name), file);
+  return j.path;
+}
+function imageFieldHtml(o, base) {
+  const cur = o.image;
+  return `<div class="field"><label>自分の画像${base ? "（空なら状態1と同じ）" : ""}</label>
+    <div class="row">
+      ${cur ? `<img class="imgthumb" src="${imageUrl(cur)}">` : ""}
+      <button class="btn" type="button" id="imgPick">${cur ? "変更…" : "画像を選ぶ…"}</button>
+      ${cur ? `<button class="btn danger" type="button" id="imgClear">外す</button>` : ""}
+      <input type="file" id="imgFile" accept="${IMAGE_EXT.join(",")}" hidden>
+    </div>
+    ${cur ? `<label class="row" style="font-size:13px;margin-top:6px"><input type="checkbox" id="imgFill" ${o.imageFill ? "checked" : ""}> ボタン全体に表示（ラベルは下に重ねる）</label>` : `<div class="keyhelp">PNG / JPG / GIF / BMP。グリッドのマスへ画像ファイルを直接ドラッグしても設定できます。</div>`}
+  </div>`;
+}
+function bindImage(face) {
+  const pick = $("imgPick"), file = $("imgFile");
+  if (!pick) return;
+  pick.onclick = () => file.click();
+  file.onchange = async () => {
+    const f = file.files[0]; if (!f) return;
+    try { face.image = await uploadImage(f); markDirty(); renderGrid(); renderInspector(); }
+    catch (e) { alert("画像を設定できませんでした: " + e.message); }
+  };
+  const clr = $("imgClear");
+  if (clr) clr.onclick = () => { delete face.image; delete face.imageFill; markDirty(); renderGrid(); renderInspector(); };
+  const fill = $("imgFill");
+  if (fill) fill.onchange = () => { if (fill.checked) face.imageFill = true; else delete face.imageFill; markDirty(); renderGrid(); };
+}
+
 async function fileToButton(f) {
   const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
+  if (IMAGE_EXT.includes(ext)) {
+    return { label: baseName(f.name).replace(/\.[^.]+$/, ""), image: await uploadImage(f), color: "#2b2f3a", action: { type: "none" } };
+  }
   if (ext === ".lnk" || ext === ".url") {
     // ブラウザは元のパスを教えてくれないので、ショートカット自体を deck\shortcuts へ保存して使う
     const j = await post("/api/shortcut?name=" + encodeURIComponent(f.name), f);
@@ -649,6 +698,13 @@ async function fileToButton(f) {
   return null;
 }
 async function dropFiles(i, files) {
+  // 既存のボタンに画像を 1 枚落とした時は、そのボタンの画像だけ変える
+  const existing = btns()[i];
+  if (existing && files.length === 1 && IMAGE_EXT.includes((files[0].name.match(/\.[^.]+$/) || [""])[0].toLowerCase())) {
+    try { existing.image = await uploadImage(files[0]); sel = i; markDirty(); renderGrid(); renderInspector(); }
+    catch (e) { alert("画像を設定できませんでした: " + e.message); }
+    return;
+  }
   const slots = [i, ...freeSlots(i).filter(s => s !== i)];
   const failed = [];
   for (const f of files) {
@@ -758,6 +814,7 @@ const hex = (v, d) => /^#[0-9a-f]{6}$/i.test(v || "") ? v : d;
 function faceHtml(o, base) {
   const ph = k => base && base[k] ? ` placeholder="${esc(base[k])}（状態1と同じ）"` : "";
   return field("ラベル（改行可）", `<textarea data-f="label" rows="2"${ph("label")}>${esc(o.label)}</textarea>`) +
+    imageFieldHtml(o, base) +
     field("ライブ表示（アイコンの代わりに値を出し続ける）", `<select data-f="live"><option value="">なし</option>${Object.entries(LIVE_KINDS).map(([k, v]) => `<option value="${k}" ${o.live === k ? "selected" : ""}>${v}</option>`).join("")}</select>`) +
     field("絵文字アイコン", `<input data-f="icon" value="${esc(o.icon)}"${base ? ph("icon") : ` placeholder="例: 🔊"`}>`) +
     field("Windows アイコン（アプリ名 / exe パス）", `<input data-f="appIcon" list="al-icon" value="${esc(o.appIcon)}" placeholder="${base ? "空欄なら状態1と同じ" : "空欄なら起動アプリのアイコン"}">${appOptions("al-icon")}`) +
@@ -897,6 +954,7 @@ function renderInspector() {
     if (k === "live") renderInspector();   // 天気の場所の欄を出し入れ
   });
   bindWeatherLoc(b);
+  bindImage(face);
   if (!sameAction) bindAction(box, a, na => { if (second) tg.action = na; else b.action = na; }, face);
   $("isToggle").onchange = e => {
     if (e.target.checked) { b.toggle = { label: (b.label || "") + " OFF" }; editState = 1; }

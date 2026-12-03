@@ -55,6 +55,12 @@ function Read-DeckConfig {
             }
             foreach ($face in @($btn, $btn.toggle)) {   # toggle = 2 つ目の状態の見た目/動作
                 if ($null -eq $face) { continue }
+                if ($face.image) {
+                    # 自分の画像 (Windows のアイコンより優先)
+                    $f = Resolve-DeckImage ([string]$face.image)
+                    if ($f) { $face | Add-Member -NotePropertyName img -NotePropertyValue ([Convert]::ToBase64String([IO.File]::ReadAllBytes($f))) -Force; continue }
+                    Write-Warning "画像が見つかりません: $($face.image)"
+                }
                 $name = Get-ButtonIconName $face
                 if ($name) {
                     $png = Get-IconPng $name

@@ -73,5 +73,9 @@ Write-Host "Built: $Here\StreamDeck.apk"
 if ($Install) {
     $adb = (Get-Command adb -ErrorAction SilentlyContinue).Source
     if (-not $adb) { $adb = 'C:\Program Files\e2eSoft\iVCam\adb\adb.exe' }
-    & $adb install -r "$Here\StreamDeck.apk"; Check 'adb install'
+    # adb prints "daemon not running; starting now" on stderr; that is not a failure
+    $ErrorActionPreference = 'Continue'
+    & $adb start-server 2>$null | Out-Null
+    & $adb install -r "$Here\StreamDeck.apk" 2>&1 | ForEach-Object { "$_" }; Check 'adb install'
+    $ErrorActionPreference = 'Stop'
 }

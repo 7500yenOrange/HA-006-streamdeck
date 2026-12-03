@@ -172,6 +172,21 @@ function Invoke-EditorRequest($ctx) {
             else { $ctx.Response.StatusCode = 404 }
         }
         'POST /api/yt/tick' { Invoke-YtTick $ctx }
+        'POST /api/image' {
+            # 自分の画像: 受け取った画像を最大 256px の PNG にして deck\icons に保存 (同じ画像は同じファイル)
+            if (-not (Test-EditorRequest $ctx)) { return }
+            if ($req.ContentLength64 -gt 20MB) { Send-Error $ctx '画像が大きすぎます (20MB まで)'; return }
+            $ms = New-Object IO.MemoryStream
+            $req.InputStream.CopyTo($ms)
+            try { $path = Save-DeckImage $ms.ToArray() ([string](Get-Query $ctx 'name')) }
+            catch { Send-Error $ctx "画像を読めませんでした (PNG / JPG / GIF / BMP に対応): $($_.Exception.Message)"; return }
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ path = $path } -Compress)
+        }
+        'GET /api/image' {
+            $f = Resolve-DeckImage ([string](Get-Query $ctx 'path'))
+            if ($f) { Send-Bytes $ctx ([IO.File]::ReadAllBytes($f)) 'image/png' 200 'max-age=3600' }
+            else { $ctx.Response.StatusCode = 404 }
+        }
         'GET /api/obs' {
             # OBS の接続状態・シーン・音声の一覧 (エディタの候補用。サーバーと同じプロセスの接続を見る)
             if ('DeckObs' -as [type]) { Send-Text $ctx ([DeckObs]::StatusJson()) } else { Send-Text $ctx '{"connected":false}' }

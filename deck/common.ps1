@@ -443,6 +443,47 @@ function Start-DeckObs {
     [DeckObs]::Start("ws://127.0.0.1:$port", $pw)
 }
 
+# ---------------- 自分の画像 (deck\icons) ----------------
+# ボタンの "image": "icons/xxx.png" → 実際のファイル。icons フォルダの外は指さない
+function Resolve-DeckImage([string]$rel) {
+    if ($rel -notmatch '^icons/[^/\\:*?"<>|]+\.png$') { return $null }
+    $dir = if ($Here) { $Here } else { $Dir }
+    $f = Join-Path $dir ($rel -replace '/', '\')
+    if (Test-Path -LiteralPath $f) { return $f }
+    return $null
+}
+
+# 画像を最大 256px の PNG にして保存し、"icons/名前-ハッシュ.png" を返す
+function Save-DeckImage([byte[]]$bytes, [string]$name) {
+    Add-Type -AssemblyName System.Drawing
+    $dir = if ($Here) { $Here } else { $Dir }
+    $src = [Drawing.Image]::FromStream((New-Object IO.MemoryStream (, $bytes)))
+    try {
+        $scale = [Math]::Min(1.0, 256.0 / [Math]::Max($src.Width, $src.Height))
+        $w = [Math]::Max(1, [int][Math]::Round($src.Width * $scale)); $h = [Math]::Max(1, [int][Math]::Round($src.Height * $scale))
+        $bmp = New-Object Drawing.Bitmap $w, $h, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'HighQuality'; $g.PixelOffsetMode = 'HighQuality'
+        $g.DrawImage($src, 0, 0, $w, $h)
+        $g.Dispose()
+        $out = New-Object IO.MemoryStream
+        $bmp.Save($out, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+        $png = $out.ToArray()
+    } finally { $src.Dispose() }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = ([BitConverter]::ToString($sha.ComputeHash($png)) -replace '-', '').Substring(0, 8).ToLower()
+    $base = [IO.Path]::GetFileNameWithoutExtension($name)
+    $base = ($base -replace '[\\/:*?"<>|\s]+', '_').Trim('_.')
+    if (-not $base) { $base = 'image' }
+    if ($base.Length -gt 30) { $base = $base.Substring(0, 30) }
+    $file = "$base-$hash.png"
+    $icons = Join-Path $dir 'icons'
+    New-Item -ItemType Directory -Force $icons | Out-Null
+    $dest = Join-Path $icons $file
+    if (-not (Test-Path -LiteralPath $dest)) { [IO.File]::WriteAllBytes($dest, $png) }
+    return "icons/$file"
+}
+
 # ---------------- プロファイル (配置セット) ----------------
 # 「メイン」= deck.json、ほかは profiles\<名前>.json。端末に表示中の名前は active-profile.txt に保存
 $script:MainProfile = 'メイン'
