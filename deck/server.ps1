@@ -187,6 +187,44 @@ function Get-SyncState([string]$src) {
 
 function Send-Line($writer, [string]$s) { $writer.WriteLine($s) }
 
+# ---------------- 使用状況 (どのボタンをいつ押したか) → usage.json ----------------
+#   counts: "プロファイル|ページ番号|フォルダの位置|番号" → { label, n, last }、recent: 新しい順に最大 300 件
+$script:UsagePath = Join-Path $Here 'usage.json'
+$script:UsageCounts = @{}
+$script:UsageRecent = New-Object System.Collections.ArrayList
+$script:UsageDirty = $false
+
+function Initialize-DeckUsage {
+    try {
+        $j = [IO.File]::ReadAllText($script:UsagePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($pr in $j.counts.PSObject.Properties) { $script:UsageCounts[$pr.Name] = @{ label = $pr.Value.label; n = [int]$pr.Value.n; last = $pr.Value.last } }
+        foreach ($x in @($j.recent)) { if ($x) { [void]$script:UsageRecent.Add($x) } }
+    } catch { }
+}
+
+function Add-DeckUsage([string]$profile, [int]$p, [string]$pageName, [string]$path, [int]$i, [string]$label, [string]$kind, [bool]$ok) {
+    $now = (Get-Date).ToString('s')
+    $key = "$profile|$p|$path|$i"
+    $c = $script:UsageCounts[$key]
+    if (-not $c) { $c = @{ label = $label; n = 0; last = $now }; $script:UsageCounts[$key] = $c }
+    $c.n++; $c.label = $label; $c.last = $now
+    $script:UsageRecent.Insert(0, [ordered]@{ t = $now; profile = $profile; p = $p; page = $pageName; path = $path; i = $i; label = $label; kind = $kind; ok = $ok })
+    while ($script:UsageRecent.Count -gt 300) { $script:UsageRecent.RemoveAt($script:UsageRecent.Count - 1) }
+    $script:UsageDirty = $true
+}
+
+function Save-DeckUsage {
+    if ($Shared.UsageClear) {
+        # エディタの「記録を消去」
+        $Shared.UsageClear = $false
+        $script:UsageCounts = @{}; $script:UsageRecent.Clear(); $script:UsageDirty = $true
+    }
+    if (-not $script:UsageDirty) { return }
+    $script:UsageDirty = $false
+    $o = @{ counts = $script:UsageCounts; recent = @($script:UsageRecent) }
+    try { [IO.File]::WriteAllText($script:UsagePath, (ConvertTo-Json -InputObject $o -Depth 5 -Compress), (New-Object Text.UTF8Encoding $false)) } catch { }
+}
+
 # ---- 複数の手順を別スレッドで実行 (「待つ」の間も端末の操作や応答が止まらないように) ----
 $script:Jobs = New-Object System.Collections.ArrayList
 
@@ -266,7 +304,11 @@ function Invoke-DeckLine([string]$line, $writer) {
             # "PRESS ページ 番号 トグル状態 種類 [フォルダの位置]"
             $p = [int]$parts[1]; $b = [int]$parts[2]
             $btn = $null
-            try { $btn = Resolve-DeckButton $p $(if ($parts.Length -gt 5) { $parts[5] } else { '' }) $b } catch { }
+            $usePath = if ($parts.Length -gt 5 -and $parts[5] -ne '-') { $parts[5] } else { '' }
+            $useProfile = $script:ProfileName   # プロファイル切り替えボタンでも、押した側で記録
+            $usePage = [string]((@($script:Cfg.Obj.pages)[$p]).name)
+            $kind = 'tap'
+            try { $btn = Resolve-DeckButton $p $usePath $b } catch { }
             try {
                 if ($null -eq $btn) { throw 'ボタンが見つかりません' }
                 # トグル: 端末から現在の状態 (0/1) が届く。状態 1 なら toggle 側の動作 (未指定なら通常の動作)
@@ -286,11 +328,13 @@ function Invoke-DeckLine([string]$line, $writer) {
                 elseif ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
                 else { Invoke-DeckAction $act }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
+                Add-DeckUsage $useProfile $p $usePage $usePath $b ([string]$btn.label) $kind $true
                 if ($btn.sync -or $act.type -in 'mute', 'obs') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer }   # 押した直後に実際の状態を反映
             } catch {
                 $msg = $_.Exception.Message -replace '[\r\n]+', ' '
                 Write-Warning "[$($btn.label)] $msg"
                 Send-Line $writer "ERR $p $b $msg"
+                if ($btn) { Add-DeckUsage $useProfile $p $usePage $usePath $b ([string]$btn.label) $kind $false }
             }
         }
     }
@@ -509,6 +553,7 @@ function Connect-DeckClient($client) {
     $nextSync = Get-Date
     $nextLive = Get-Date
     $nextWeather = Get-Date
+    $nextUsageSave = Get-Date
     $script:NextTimeOnly = [DateTime]::MinValue
     while ($true) {
         if ((Get-Date) -ge $nextLive) {
@@ -523,6 +568,7 @@ function Connect-DeckClient($client) {
             Update-YtAuto $writer
             Send-SyncStates $writer
             Receive-DeckJobs $writer
+            if ((Get-Date) -ge $nextUsageSave) { $nextUsageSave = (Get-Date).AddSeconds(5); Save-DeckUsage }
         }
         if ((Get-Date) -ge $nextSmart) {
             $nextSmart = (Get-Date).AddMilliseconds(300)
@@ -627,6 +673,7 @@ catch { Write-Error "$(Split-Path $script:ConfigPath -Leaf) を読めません: 
 $EditorPort = $Port + 1
 $Shared = New-DeckShared   # エディタ/YouTube 拡張のスレッドと共有
 $Shared.ActiveProfile = $script:ProfileName
+Initialize-DeckUsage       # 押した回数・履歴 (usage.json) を読み込む
 Start-DeckObs              # OBS との接続 (OBS が動いていなければ 3 秒ごとに再挑戦)
 $edRs = [runspacefactory]::CreateRunspace()
 $edRs.ApartmentState = 'STA'

@@ -79,6 +79,18 @@
   .crumb a { color: var(--accent); }
   .cell .klg { position: absolute; top: 4%; left: 8%; font-size: 11cqh; opacity: .75; pointer-events: none; }
   .cell .tgl { position: absolute; top: 4%; right: 8%; font-size: 13cqh; opacity: .85; pointer-events: none; }
+  .cell .ucount { position: absolute; bottom: 4%; right: 6%; font-size: 10cqh; font-weight: 700; background: rgba(0,0,0,.55); color: #fde68a; border-radius: 6px; padding: 0 5px; pointer-events: none; }
+  .cell.unused { opacity: .35; }
+  #usageDlg { width: min(900px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  #usageDlg::backdrop { background: rgba(0,0,0,.45); }
+  .udhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .udbody { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-height: 62vh; overflow: auto; }
+  .udbody h3 { font-size: 13px; margin: 4px 0 6px; color: var(--muted); }
+  .urow { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 5px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .urow .uwhere, .urow .utime { font-size: 11px; color: var(--muted); }
+  .urow .ubar { grid-column: 1 / -1; height: 4px; background: var(--accent-soft); border-radius: 2px; }
+  .urow .ubar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+  .urow.ng .ulabel::after { content: " ⚠ 失敗"; color: var(--danger); font-size: 11px; }
   .cell.over { outline: 3px dashed #facc15; outline-offset: -3px; }
   .cell.nav { background: repeating-linear-gradient(45deg, #1e293b, #1e293b 8px, #253247 8px, #253247 16px); border: 1px solid #475569; cursor: default; }
   .cell.nav .lbl { color: #cbd5e1; font-size: 13cqh; }
@@ -137,6 +149,7 @@
   <button class="btn" id="addPage" title="ページを追加">＋ ページ</button>
   <div class="spacer"></div>
   <span id="status">読み込み中…</span>
+  <button class="btn" id="usageBtn" title="どのボタンをいつ・何回押したか">📊 使用状況</button>
   <button class="btn" id="undoBtn" title="元に戻す (Ctrl+Z)" disabled>↶</button>
   <button class="btn" id="redoBtn" title="やり直し (Ctrl+Y)" disabled>↷</button>
   <button class="btn primary" id="save">保存して端末に反映 (Ctrl+S)</button>
@@ -162,6 +175,7 @@
       </select></label>
       <label>背景 <input type="color" id="bg"></label>
       <label><input type="checkbox" id="nav"> 左下にページ切替</label>
+      <label title="端末で押した回数をマスの右下に表示。一度も押していないボタンは薄く表示"><input type="checkbox" id="showUsage"> 押した回数</label>
       <label>このページ <select id="ptype"><option value="">ボタン</option><option value="youtube">YouTube リモコン</option></select></label>
       <span class="spacer"></span>
       <button class="btn" id="renamePage">ページ名変更</button>
@@ -189,6 +203,21 @@
 
   <section class="panel" id="inspector"></section>
 </main>
+
+<dialog id="usageDlg">
+  <div class="udhead">
+    <b>📊 使用状況</b>
+    <select id="uScope"><option value="prof">このプロファイル</option><option value="all">すべてのプロファイル</option></select>
+    <span class="spacer"></span>
+    <button class="btn danger" id="uClear">記録を消去</button>
+    <button class="btn" id="uClose">閉じる</button>
+  </div>
+  <div class="udbody">
+    <div><h3>よく押すボタン</h3><div id="uRank"></div></div>
+    <div><h3>最近の操作</h3><div id="uRecent"></div></div>
+  </div>
+  <div class="keyhelp">端末で押したボタンを PC が記録しています（最近の操作は 300 件まで）。回数は「ページ・位置」ごとに数えるので、ボタンを別の場所へ動かすと新しい場所で 0 から数えます。</div>
+</dialog>
 
 <script>
 const PRESETS = [
@@ -789,6 +818,11 @@ function renderGrid() {
         if (f.label) h += `<div class="lbl">${esc(f.label)}</div>`;
         if (!n && !f.icon && !f.image) c.classList.add("only");
       }
+      if (usageOn()) {
+        const u = usage.counts[usageKey(i)];
+        if (u && u.n) h += `<div class="ucount" title="最後に押した日時: ${esc(fmtUsageTime(u.last))}">${u.n}</div>`;
+        else c.classList.add("unused");
+      }
       c.innerHTML = h;
       c.ondragstart = e => e.dataTransfer.setData("text/plain", JSON.stringify({ from: i, page: pageIdx, folder: folderStack.join(".") }));
       if (b.action && b.action.type === "folder") {
@@ -805,6 +839,67 @@ function renderGrid() {
   }
   const hidden = arr.slice(C * R).filter(Boolean).length + (navOn() && arr[navIndex()] ? 1 : 0);
   $("overflow").textContent = hidden ? `⚠ このページには表示されないボタンが ${hidden} 個あります（グリッド外 / ページ切替マスの下）。列・行を増やすか移動してください。` : "";
+}
+
+// ---- 使用状況 (押した回数・履歴) ----
+let usage = { counts: {}, recent: [] }, usageTimer = null;
+const usageOn = () => $("showUsage").checked;
+const usageKey = i => `${profile}|${pageIdx}|${folderStack.join(".")}|${i}`;
+function fmtUsageTime(s) {
+  if (!s) return "";
+  const d = new Date(s), now = new Date(), sec = (now - d) / 1000;
+  if (sec < 60) return "たった今";
+  if (sec < 3600) return Math.floor(sec / 60) + " 分前";
+  const hm = d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return "今日 " + hm;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+async function loadUsage() {
+  try {
+    const j = await (await fetch("/api/usage")).json();
+    usage = { counts: j.counts || {}, recent: Array.isArray(j.recent) ? j.recent : (j.recent ? [j.recent] : []) };
+  } catch { }
+}
+// 場所の表示: "プロファイル / ページ名 / フォルダ名…"
+function usageWhere(prof, p, path, pageName) {
+  let s = (prof !== profile ? prof + " / " : "") + (pageName || (prof === profile && cfg.pages[p] ? cfg.pages[p].name : "ページ" + (+p + 1)));
+  if (path && prof === profile && cfg.pages[p]) {
+    let list = cfg.pages[p].buttons || [];
+    for (const seg of String(path).split(".")) {
+      const f = list[+seg]; if (!f) break;
+      s += " / " + (f.label || "フォルダ"); list = (f.action && f.action.buttons) || [];
+    }
+  } else if (path) s += " / フォルダ内";
+  return s;
+}
+const KIND_MARK = { double: "（2回タップ）", hold: "（長押し）" };
+function renderUsage() {
+  const all = $("uScope").value === "all";
+  const rank = Object.entries(usage.counts)
+    .map(([k, v]) => { const [prof, p, path, i] = k.split("|"); return { prof, p: +p, path, i: +i, ...v }; })
+    .filter(r => all || r.prof === profile)
+    .sort((a, b) => b.n - a.n).slice(0, 30);
+  const max = rank.length ? rank[0].n : 1;
+  $("uRank").innerHTML = rank.length ? rank.map(r => `<div class="urow">
+      <span class="ulabel">${esc(r.label || "(名前なし)")}</span><b>${r.n} 回</b>
+      <span class="uwhere">${esc(usageWhere(r.prof, r.p, r.path))} ・ ${+r.i + 1} 番目</span><span class="utime">${esc(fmtUsageTime(r.last))}</span>
+      <div class="ubar"><span style="width:${Math.max(3, r.n / max * 100)}%"></span></div></div>`).join("")
+    : `<div class="keyhelp">まだ記録がありません。端末でボタンを押すと記録されます。</div>`;
+  const rec = usage.recent.filter(r => all || r.profile === profile).slice(0, 100);
+  $("uRecent").innerHTML = rec.length ? rec.map(r => `<div class="urow${r.ok === false ? " ng" : ""}">
+      <span class="ulabel">${esc((r.label || "(名前なし)") + (KIND_MARK[r.kind] || ""))}</span><span class="utime">${esc(fmtUsageTime(r.t))}</span>
+      <span class="uwhere" style="grid-column:1/-1">${esc(usageWhere(r.profile, +r.p || 0, r.path, r.page))}</span></div>`).join("")
+    : `<div class="keyhelp">まだ記録がありません。</div>`;
+}
+async function openUsage() { await loadUsage(); renderUsage(); $("usageDlg").showModal(); }
+function setUsageTimer() {
+  // 回数表示中・ダイアログ表示中は 5 秒ごとに更新
+  clearInterval(usageTimer); usageTimer = null;
+  if (usageOn() || $("usageDlg").open) usageTimer = setInterval(async () => {
+    await loadUsage();
+    if (usageOn()) renderGrid();
+    if ($("usageDlg").open) renderUsage();
+  }, 5000);
 }
 
 function dropData(e) { try { return JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return null; } }
@@ -1257,6 +1352,24 @@ document.querySelectorAll("[data-pal]").forEach(t => t.onclick = () => {
 });
 $("q").oninput = renderPalette;
 $("undoBtn").onclick = undo;
+$("usageBtn").onclick = async () => { await openUsage(); setUsageTimer(); };
+$("uClose").onclick = () => $("usageDlg").close();
+$("usageDlg").onclose = setUsageTimer;
+$("uScope").onchange = renderUsage;
+$("uClear").onclick = async () => {
+  if (!confirm("押した回数と最近の操作の記録をすべて消します。元に戻せません。よろしいですか？")) return;
+  const r = await fetch("/api/usage/clear", { method: "POST", headers: { "X-Deck": "1" } });
+  if (!r.ok) { alert("消去できませんでした"); return; }
+  usage = { counts: {}, recent: [] }; renderUsage(); if (usageOn()) renderGrid();
+};
+try { $("showUsage").checked = localStorage.getItem("deckShowUsage") === "1"; } catch { }
+$("showUsage").onchange = async e => {
+  try { localStorage.setItem("deckShowUsage", e.target.checked ? "1" : "0"); } catch { }
+  if (e.target.checked) await loadUsage();
+  renderGrid(); setUsageTimer();
+};
+if (usageOn()) loadUsage().then(() => { if (cfg) renderGrid(); });
+setUsageTimer();
 $("redoBtn").onclick = redo;
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }

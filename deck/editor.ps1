@@ -206,6 +206,18 @@ function Invoke-EditorRequest($ctx) {
             catch { Send-Error $ctx $_.Exception.Message; return }
             Send-Text $ctx (ConvertTo-Json -InputObject $r -Compress)
         }
+        'GET /api/usage' {
+            # 押した回数・履歴 (サーバーが 5 秒ごとに usage.json へ書き出す)
+            $f = Join-Path $Dir 'usage.json'
+            $t = if (Test-Path $f) { [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) } else { '' }
+            Send-Text $ctx $(if ($t) { $t } else { '{"counts":{},"recent":[]}' })
+        }
+        'POST /api/usage/clear' {
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $Shared.UsageClear = $true   # サーバー側の記録も消す (次の保存で空になる)
+            [IO.File]::WriteAllText((Join-Path $Dir 'usage.json'), '{"counts":{},"recent":[]}', (New-Object Text.UTF8Encoding $false))
+            Send-Text $ctx '{"ok":true}'
+        }
         'GET /api/sounds' { Send-Text $ctx (ConvertTo-Json -InputObject (Get-DeckSounds) -Compress) }
         'POST /api/sound' {
             # 自分の効果音を追加 (deck\sounds に保存)

@@ -7,6 +7,7 @@ deck/build/
 deck/server.log
 deck/active-profile.txt
 deck/backups/
+deck/usage.json
 
 # アプリの署名鍵 (秘密の鍵なので履歴に入れない。控えは %LOCALAPPDATA%\HA006Deck\debug.keystore)
 deck/app/debug.keystore

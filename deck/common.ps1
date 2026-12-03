@@ -683,6 +683,7 @@ function New-DeckShared {
             YtSeen   = [DateTime]::MinValue
             YtPaused = $true
             ActiveProfile = $null                        # 端末に表示するプロファイル (エディタから切り替え)
+            UsageClear = $false                          # エディタの「記録を消去」
         })
 }
 
