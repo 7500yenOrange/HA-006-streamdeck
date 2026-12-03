@@ -455,9 +455,10 @@
           "icon": "⛅",
           "live": "weather",
           "liveLoc": {
-            "name": "大阪",
-            "lat": 34.69,
-            "lon": 135.5
+            "name": "東京",
+            "lat": 35.68,
+            "lon": 139.69,
+            "custom": true
           },
           "color": "#0c4a6e",
           "action": {
