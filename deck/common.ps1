@@ -685,6 +685,7 @@ function Invoke-DeckAction($a) {
             else { Invoke-DeckSound ([string]$a.file) $a.volume }
         }
         'timer' { }   # タイマーは端末が数える (終わった時は TIMER で音を鳴らす)
+        'folder' { }  # フォルダは端末が開く
         'profile' { throw 'プロファイルの切り替えは、複数の手順の中では使えません' }   # 通常はサーバーが直接処理する
         'obs' {
             # OBS: op = stream (配信) / record (録画) / pause (録画の一時停止) / scene (シーン切替) / mute (音声のミュート)

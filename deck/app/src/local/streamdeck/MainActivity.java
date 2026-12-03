@@ -2,6 +2,7 @@ package local.streamdeck;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -194,7 +195,8 @@ public class MainActivity extends Activity {
                     deck.setLive(arg);
                 } else if (cmd.equals("STATE")) {
                     String[] p = arg.split(" ");
-                    try { deck.setState(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
+                    // "STATE ページ 番号 状態 [フォルダの位置]"
+                    try { deck.setStateAt(Integer.parseInt(p[0]), p.length > 3 ? p[3] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
                     catch (Exception ignored) { }
                 } else if (cmd.equals("AUTO")) {
                     try {
@@ -344,24 +346,100 @@ public class MainActivity extends Activity {
                 page = 0;
                 autoActive = false;
                 candOff = 0;
+                folderPath.clear();
                 toast("プロファイル: " + np);
             }
             if (page >= pages().length()) page = 0;
+            if (!folderValid()) folderPath.clear();   // 設定が変わって開いていたフォルダが無くなった
             images.clear();
             JSONArray ps = pages();
             for (int k = 0; k < ps.length(); k++) {
                 JSONObject pg = ps.optJSONObject(k);
-                JSONArray bs = pg == null ? null : pg.optJSONArray("buttons");
-                if (bs == null) continue;
-                for (int i = 0; i < bs.length(); i++) {
-                    JSONObject b = bs.optJSONObject(i);
-                    if (b == null) continue;
-                    putImage(k + ":" + i, b.optString("img", ""));
-                    JSONObject tg = b.optJSONObject("toggle");
-                    if (tg != null) putImage(k + ":" + i + ":1", tg.optString("img", ""));
-                }
+                loadImages(pg == null ? null : pg.optJSONArray("buttons"), k, "");
             }
             invalidate();
+        }
+
+        // ボタンの画像を読み込む (フォルダの中も)。キーは addr(ページ, フォルダの位置, 番号)
+        void loadImages(JSONArray bs, int pg, String path) {
+            if (bs == null) return;
+            for (int i = 0; i < bs.length(); i++) {
+                JSONObject b = bs.optJSONObject(i);
+                if (b == null) continue;
+                putImage(addr(pg, path, i), b.optString("img", ""));
+                JSONObject tg = b.optJSONObject("toggle");
+                if (tg != null) putImage(addr(pg, path, i) + ":1", tg.optString("img", ""));
+                JSONObject f = b.optJSONObject("folder");
+                if (f != null) loadImages(f.optJSONArray("buttons"), pg, path.isEmpty() ? "" + i : path + "." + i);
+            }
+        }
+
+        // ---- フォルダ ("action": { "type": "folder" }, "folder": { "buttons": [...] }) ----
+        final ArrayList<Integer> folderPath = new ArrayList<Integer>();   // 開いているフォルダの位置 (ページ直下からの番号)
+
+        String pathStr() {
+            StringBuilder sb = new StringBuilder();
+            for (int k = 0; k < folderPath.size(); k++) { if (k > 0) sb.append('.'); sb.append(folderPath.get(k)); }
+            return sb.toString();
+        }
+
+        String addr(int pg, String path, int i) { return pg + (path.isEmpty() ? "" : "@" + path) + ":" + i; }
+
+        boolean inFolder() { return !folderPath.isEmpty(); }
+
+        JSONArray pageButtons() {
+            JSONObject pg = pages().optJSONObject(page);
+            JSONArray a = pg == null ? null : pg.optJSONArray("buttons");
+            return a == null ? new JSONArray() : a;
+        }
+
+        // 開いているフォルダのボタン (フォルダを開いていなければページのボタン)
+        JSONObject currentFolderButton() {
+            JSONArray a = pageButtons();
+            JSONObject b = null;
+            for (int idx : folderPath) {
+                b = a.optJSONObject(idx);
+                JSONObject f = b == null ? null : b.optJSONObject("folder");
+                a = f == null ? new JSONArray() : f.optJSONArray("buttons");
+                if (a == null) a = new JSONArray();
+            }
+            return b;
+        }
+
+        boolean folderValid() {
+            JSONArray a = pageButtons();
+            for (int idx : folderPath) {
+                JSONObject b = a.optJSONObject(idx);
+                JSONObject f = b == null ? null : b.optJSONObject("folder");
+                if (f == null) return false;
+                a = f.optJSONArray("buttons");
+                if (a == null) a = new JSONArray();
+            }
+            return true;
+        }
+
+        void openFolder(int i) { folderPath.add(i); pressed = -1; invalidate(); }
+
+        void closeFolder() { if (!folderPath.isEmpty()) folderPath.remove(folderPath.size() - 1); pressed = -1; invalidate(); }
+
+        // フォルダの中の左上: 「◀ 戻る」とフォルダ名
+        void drawBack(Canvas cv, boolean down, float m, float rad) {
+            if (down) r.inset(m * 0.03f, m * 0.03f);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(down ? 0xFF0F172A : 0xFF334155);
+            cv.drawRoundRect(r, rad, rad, p);
+            JSONObject fb = currentFolderButton();
+            String name = fb == null ? "" : fb.optString("label", "").replace('\n', ' ');
+            float cx = r.centerX();
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setColor(Color.WHITE);
+            p.setTextSize(fit("◀ 戻る", r.width() * 0.85f, r.height() * 0.22f));
+            drawLines(cv, "◀ 戻る", cx, r.top + r.height() * 0.40f);
+            if (!name.isEmpty()) {
+                p.setColor(0xFFCBD5E1);
+                p.setTextSize(fit(name, r.width() * 0.88f, r.height() * 0.14f));
+                drawLines(cv, name, cx, r.top + r.height() * 0.75f);
+            }
         }
 
         void putImage(String key, String img) {
@@ -375,25 +453,31 @@ public class MainActivity extends Activity {
 
         // ---- トグル状態 (端末に保存して再起動後も保持) ----
         // トグル状態はプロファイルごとに保存 (メインは以前と同じキー)
-        String stateKey(int pg, int i) {
-            String p = profileName == null || profileName.isEmpty() || profileName.equals("メイン") ? "" : profileName + "/";
-            return p + pg + ":" + i;
+        String profPrefix() {
+            return profileName == null || profileName.isEmpty() || profileName.equals("メイン") ? "" : profileName + "/";
         }
+
+        // 開いているフォルダの中の番号 i のキー
+        String stateKey(int pg, int i) { return stateKeyAt(pg, pathStr(), i); }
+
+        String stateKeyAt(int pg, String path, int i) { return profPrefix() + addr(pg, path, i); }
 
         int stateOf(int pg, int i) { return getSharedPreferences("toggle", MODE_PRIVATE).getInt(stateKey(pg, i), 0); }
 
         void flipState(int pg, int i) {
-            JSONObject pgo = pages().optJSONObject(pg);
-            JSONArray bs = pgo == null ? null : pgo.optJSONArray("buttons");
-            JSONObject b = bs == null ? null : bs.optJSONObject(i);
+            JSONObject b = pg == page ? buttons().optJSONObject(i) : null;
             if (b == null || b.optJSONObject("toggle") == null) return;
             if (b.has("sync")) return;   // PC の実際の状態に合わせるボタンは STATE で更新される
             setState(pg, i, 1 - stateOf(pg, i));
         }
 
-        void setState(int pg, int i, int s) {
-            if (stateOf(pg, i) == s) return;
-            getSharedPreferences("toggle", MODE_PRIVATE).edit().putInt(stateKey(pg, i), s).apply();
+        void setState(int pg, int i, int s) { setStateAt(pg, pathStr(), i, s); }
+
+        void setStateAt(int pg, String path, int i, int s) {
+            String k = stateKeyAt(pg, path, i);
+            SharedPreferences sp = getSharedPreferences("toggle", MODE_PRIVATE);
+            if (sp.getInt(k, 0) == s) return;
+            sp.edit().putInt(k, s).apply();
             invalidate();
         }
 
@@ -412,9 +496,14 @@ public class MainActivity extends Activity {
         }
 
         JSONArray buttons() {
-            JSONObject pg = pages().optJSONObject(page);
-            JSONArray a = pg == null ? null : pg.optJSONArray("buttons");
-            return a == null ? new JSONArray() : a;
+            JSONArray a = pageButtons();
+            for (int idx : folderPath) {
+                JSONObject b = a.optJSONObject(idx);
+                JSONObject f = b == null ? null : b.optJSONObject("folder");
+                a = f == null ? null : f.optJSONArray("buttons");
+                if (a == null) return new JSONArray();
+            }
+            return a;
         }
 
         void layoutGrid() {
@@ -463,6 +552,7 @@ public class MainActivity extends Activity {
                 float x = (i % cols) * w, y = (i / cols) * h;
                 r.set(x + gap, y + gap, x + w - gap, y + h - gap);
                 if (nav && i == navIndex()) { drawNav(cv, i == pressed, m, rad); continue; }
+                if (inFolder() && i == 0) { drawBack(cv, i == pressed, m, rad); continue; }   // フォルダの中の左上は「戻る」
                 JSONObject b = bs.optJSONObject(i);
                 p.setStyle(Paint.Style.FILL);
                 if (b == null) {
@@ -523,10 +613,10 @@ public class MainActivity extends Activity {
                 float cx = r.centerX();
                 Bitmap bm;
                 if (t != null) {
-                    bm = images.get(page + ":" + i + ":1");
-                    if (bm == null && !t.has("icon")) bm = images.get(page + ":" + i);
+                    bm = images.get(addr(page, pathStr(), i) + ":1");
+                    if (bm == null && !t.has("icon")) bm = images.get(addr(page, pathStr(), i));
                 } else {
-                    bm = images.get(page + ":" + i);
+                    bm = images.get(addr(page, pathStr(), i));
                 }
                 // 自分の画像を「ボタン全体に表示」: 角丸に切り抜いて敷き詰め、ラベルは下に重ねる
                 JSONObject imgFace = t != null && t.has("image") ? t : b;
@@ -677,11 +767,16 @@ public class MainActivity extends Activity {
             wake();
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             // 今のプロファイルのタイマーなら PC で終了の音を鳴らす
-            int slash = key.lastIndexOf('/');
-            String prefix = slash < 0 ? "" : key.substring(0, slash + 1);
-            if (!prefix.equals(stateKey(0, 0).replace("0:0", ""))) return;
-            String[] pi = key.substring(slash + 1).split(":");
-            if (out != null) send("TIMER " + pi[0] + " " + pi[1]);
+            // キー = プロファイル/ページ[@フォルダの位置]:番号
+            String prefix = profPrefix();
+            if (!key.startsWith(prefix)) return;
+            String rest = key.substring(prefix.length());
+            if (rest.contains("/")) return;   // 別のプロファイルのタイマー
+            int colon = rest.lastIndexOf(':');
+            String left = rest.substring(0, colon), idx = rest.substring(colon + 1);
+            int at = left.indexOf('@');
+            String pg = at < 0 ? left : left.substring(0, at), path = at < 0 ? "" : left.substring(at + 1);
+            if (out != null) send("TIMER " + pg + " " + idx + (path.isEmpty() ? "" : " " + path));
         }
 
         void drawTimer(Canvas cv, int i, JSONObject b, String label, float m, float rad) {
@@ -1125,10 +1220,11 @@ public class MainActivity extends Activity {
             int cnt = pages().length();
             if (n >= 0 && n < cnt) {
                 if (!autoActive) { homePage = page; autoActive = true; }
-                if (page != n) { page = n; pressed = -1; }
+                if (page != n) { page = n; pressed = -1; folderPath.clear(); }
             } else if (autoActive) {
                 autoActive = false;          // アプリから離れたら元いたページへ戻る
                 page = homePage < cnt ? homePage : 0;
+                folderPath.clear();
                 pressed = -1;
             }
             invalidate();
@@ -1139,6 +1235,7 @@ public class MainActivity extends Activity {
             if (n < 2) return;
             autoActive = false;   // 手動で切り替えたら、その場所に留まる
             page = ((page + d) % n + n) % n;
+            folderPath.clear();
             pressed = -1;
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             invalidate();
@@ -1177,7 +1274,9 @@ public class MainActivity extends Activity {
                     downT = SystemClock.uptimeMillis();
                     int c = cellAt(downX, downY);
                     boolean isNav = navOn() && c == navIndex();
-                    pressed = (isNav || buttons().optJSONObject(c) != null) ? c : -1;
+                    boolean isBack = inFolder() && c == 0;
+                    pressed = (isNav || isBack || buttons().optJSONObject(c) != null) ? c : -1;
+                    if (isBack) isNav = true;   // 「戻る」には長押しなどを付けない
                     if (pressed >= 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     // 2回タップ: 1回目を離してから 0.3 秒以内に同じボタンを押したら 2回目 (Android 標準と同じ測り方)
                     secondTap = pendingTap >= 0 && pendingTap == c && SystemClock.uptimeMillis() - pendingAt < 300;
@@ -1205,7 +1304,9 @@ public class MainActivity extends Activity {
                         return true;
                     }
                     if (i >= 0 && cellAt(e.getX(), e.getY()) == i) {
-                        if (navOn() && i == navIndex())
+                        if (inFolder() && i == 0 && !(navOn() && i == navIndex()))
+                            closeFolder();
+                        else if (navOn() && i == navIndex())
                             turnPage(SystemClock.uptimeMillis() - downT > 500 ? -1 : 1);
                         else
                             tapped(i);
@@ -1276,6 +1377,7 @@ public class MainActivity extends Activity {
             }
             JSONObject a = kind.equals("tap") ? b.optJSONObject("action") : b.optJSONObject(kind);
             if (a == null || "none".equals(a.optString("type"))) return;   // 何もしない
+            if ("folder".equals(a.optString("type"))) { openFolder(i); return; }   // フォルダを開く
             if ("page".equals(a.optString("type"))) {
                 JSONArray ps = pages();
                 Object target = a.opt("page");
@@ -1288,12 +1390,13 @@ public class MainActivity extends Activity {
                         if (pg != null && name.equals(pg.optString("name"))) np = k;
                     }
                 }
-                if (np >= 0 && np < ps.length()) { page = np; autoActive = false; invalidate(); }
+                if (np >= 0 && np < ps.length()) { page = np; autoActive = false; folderPath.clear(); invalidate(); }
                 else flash(page, i, false);
                 return;
             }
             if (out == null) { flash(page, i, false); return; }
-            send("PRESS " + page + " " + i + " " + stateOf(page, i) + " " + kind);
+            String path = pathStr();
+            send("PRESS " + page + " " + i + " " + stateOf(page, i) + " " + kind + (path.isEmpty() ? "" : " " + path));
         }
     }
 }

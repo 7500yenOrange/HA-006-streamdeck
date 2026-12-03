@@ -73,6 +73,10 @@
   .cell .live-main { font-size: 28cqh; font-weight: 700; line-height: 1; pointer-events: none; white-space: nowrap; }
   .cell .live-bar { position: absolute; left: 12%; right: 12%; bottom: 9%; height: 4cqh; border-radius: 9px; background: rgba(255,255,255,.3); overflow: hidden; }
   .cell .live-bar span { display: block; height: 100%; background: #4ade80; }
+  .cell.back { background: repeating-linear-gradient(45deg, #334155, #334155 8px, #3b4a61 8px, #3b4a61 16px); cursor: pointer; }
+  .cell.folder::before { content: "📁"; position: absolute; bottom: 4%; right: 6%; font-size: 12cqh; opacity: .8; }
+  .crumb { font-size: 13px; margin: 0 0 8px; padding: 6px 10px; background: var(--accent-soft); border-radius: 8px; }
+  .crumb a { color: var(--accent); }
   .cell .klg { position: absolute; top: 4%; left: 8%; font-size: 11cqh; opacity: .75; pointer-events: none; }
   .cell .tgl { position: absolute; top: 4%; right: 8%; font-size: 13cqh; opacity: .85; pointer-events: none; }
   .cell.over { outline: 3px dashed #facc15; outline-offset: -3px; }
@@ -172,6 +176,7 @@
       </div>
       <div class="keyhelp">消灯中は画面に触れると点灯します（そのタッチではボタンは押されません）。PC でアプリに合わせてページが切り替わった時も点灯します。時刻は PC の時計で判定します。</div>
     </details>
+    <div class="crumb" id="crumb" hidden></div>
     <div class="device"><div class="grid" id="grid"></div></div>
     <div class="hint">ドラッグでボタンを移動（入れ替え）。ページのタブへドロップすると別ページへ移動。選択して Delete キーで削除。</div>
     <div class="warn" id="overflow"></div>
@@ -204,6 +209,7 @@ const PRESETS = [
   { label: "ショートカット", icon: "⌨", color: "#2b2f3a", action: { type: "keys", keys: "ctrl+shift+m" } },
   { label: "", icon: "⏱", color: "#1e3a8a", action: { type: "timer", sec: 180 }, _name: "タイマー 3 分" },
   { label: "", icon: "⏱", color: "#1e3a8a", action: { type: "timer", sec: 300 }, _name: "タイマー 5 分" },
+  { label: "フォルダ", icon: "📁", color: "#374151", action: { type: "folder" }, folder: { buttons: [] } },
   { label: "効果音", icon: "🔔", color: "#7c2d12", action: { type: "sound", file: "win:tada.wav" } },
   { label: "音を止める", icon: "⏹", color: "#374151", action: { type: "sound", stop: true } },
   { label: "", icon: "🕒", live: "clock", color: "#111827", action: { type: "none" } },
@@ -215,7 +221,7 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
 const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", obs: "OBS", powershell: "PowerShell" };
 const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, obs: { op: "record" }, powershell: { command: "" } };
@@ -350,7 +356,40 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const iconUrl = name => "/api/icon?src=" + encodeURIComponent(name);
 
 function page() { return cfg.pages[pageIdx]; }
-function btns() { return page().buttons || (page().buttons = []); }
+// ---- フォルダ: folderStack = 開いているフォルダの位置 (ページ直下からの番号) ----
+let folderStack = [];
+function folderChain() {   // 開いているフォルダのボタンを外側から順に
+  const out = []; let list = page().buttons || [];
+  for (const idx of folderStack) { const b = list[idx]; if (!b || !b.folder) break; out.push(b); list = b.folder.buttons || []; }
+  return out;
+}
+function btns() {
+  let list = page().buttons || (page().buttons = []);
+  for (const idx of folderStack) {
+    const b = list[idx];
+    if (!b || !b.folder) { folderStack = []; return page().buttons; }
+    list = b.folder.buttons || (b.folder.buttons = []);
+  }
+  return list;
+}
+// 端末で自動の表示に使うマス (左下のページ切替、フォルダの中の左上「戻る」)
+function reserved(i) { return (navOn() && i === navIndex()) || (folderStack.length > 0 && i === 0); }
+function openFolderEdit(i) {
+  const b = btns()[i]; if (!b) return;
+  if (!b.folder) b.folder = { buttons: [] };
+  folderStack.push(i); sel = null; renderGrid(); renderInspector(); renderCrumb();
+}
+function closeFolderEdit(levels = 1) { folderStack.splice(folderStack.length - levels, levels); sel = null; renderGrid(); renderInspector(); renderCrumb(); }
+function renderCrumb() {
+  const el = $("crumb"); if (!el) return;
+  if (!folderStack.length) { el.innerHTML = ""; el.hidden = true; return; }
+  const chain = folderChain();
+  el.hidden = false;
+  el.innerHTML = `<a href="#" data-up="${chain.length}">${esc(page().name)}</a>` +
+    chain.map((b, k) => ` › ${k === chain.length - 1 ? `<strong>📁 ${esc((b.label || "フォルダ").replace(/\n/g, " "))}</strong>` : `<a href="#" data-up="${chain.length - 1 - k}">${esc((b.label || "フォルダ").replace(/\n/g, " "))}</a>`}`).join("") +
+    `<span class="keyhelp" style="margin-left:10px">フォルダの中を編集中（左上は自動で「◀ 戻る」）</span>`;
+  el.querySelectorAll("[data-up]").forEach(a => a.onclick = e => { e.preventDefault(); closeFolderEdit(+a.dataset.up); });
+}
 function navOn() { return cfg.nav !== false && cfg.pages.length > 1; }
 function navIndex() { return (cfg.rows - 1) * cfg.columns; }
 function iconName(b) {
@@ -465,7 +504,7 @@ async function fixProfileRefs(from, to) {
   }
 }
 function leaveOk() { return !dirty || confirm("保存していない変更があります。破棄して切り替えますか？"); }
-async function openProfile(name) { profile = name; pageIdx = 0; sel = null; await load(); }
+async function openProfile(name) { profile = name; pageIdx = 0; sel = null; folderStack = []; await load(); }
 
 $("profSel").onchange = async e => {
   const want = e.target.value;
@@ -521,7 +560,7 @@ async function save() {
   else { $("status").textContent = "保存失敗: " + (await res.text()); $("status").className = "dirty"; }
 }
 
-function renderAll() { renderTabs(); renderSettings(); renderGrid(); renderInspector(); }
+function renderAll() { renderTabs(); renderSettings(); renderGrid(); renderInspector(); renderCrumb(); }
 
 function renderTabs() {
   const t = $("tabs"); t.innerHTML = "";
@@ -530,7 +569,7 @@ function renderTabs() {
     b.className = "tab" + (i === pageIdx ? " on" : "");
     b.textContent = (p.apps && p.apps.length ? "⚡ " : "") + (p.name || ("page" + (i + 1)));
     if (p.apps && p.apps.length) b.title = "自動表示: " + p.apps.join(", ");
-    b.onclick = () => { pageIdx = i; sel = null; renderAll(); };
+    b.onclick = () => { pageIdx = i; sel = null; folderStack = []; renderAll(); };
     b.ondragover = e => { if (i !== pageIdx) { e.preventDefault(); b.classList.add("drop"); } };
     b.ondragleave = () => b.classList.remove("drop");
     b.ondrop = e => { e.preventDefault(); b.classList.remove("drop"); dropOnPage(i, e); };
@@ -632,6 +671,13 @@ function renderGrid() {
       c.onclick = () => { sel = i; renderInspector(); };
       g.appendChild(c); continue;
     }
+    if (folderStack.length && i === 0) {
+      // フォルダの中の左上: 端末では「◀ 戻る」。クリックで一つ上へ
+      c.className = "cell nav back";
+      c.innerHTML = `<div class="lbl">◀ 戻る\n(固定)</div>`;
+      c.onclick = () => closeFolderEdit(1);
+      g.appendChild(c); continue;
+    }
     const b = arr[i];
     if (!b) {
       c.className = "cell empty" + (sel === i ? " sel" : "");
@@ -665,7 +711,12 @@ function renderGrid() {
         if (!n && !f.icon && !f.image) c.classList.add("only");
       }
       c.innerHTML = h;
-      c.ondragstart = e => e.dataTransfer.setData("text/plain", JSON.stringify({ from: i, page: pageIdx }));
+      c.ondragstart = e => e.dataTransfer.setData("text/plain", JSON.stringify({ from: i, page: pageIdx, folder: folderStack.join(".") }));
+      if (b.action && b.action.type === "folder") {
+        c.classList.add("folder");
+        c.title = "ダブルクリックでフォルダを開く";
+        c.ondblclick = () => openFolderEdit(i);
+      }
     }
     c.onclick = () => { if (sel !== i) { editState = 0; editKind = "tap"; } sel = i; renderGrid(); renderInspector(); };
     c.ondragover = e => { e.preventDefault(); c.classList.add("over"); };
@@ -686,7 +737,7 @@ function freeSlots(start) {
   const arr = btns(), total = cfg.columns * cfg.rows, out = [];
   for (let k = 0; k < total; k++) {
     const i = (start + k) % total;
-    if (!arr[i] && !(navOn() && i === navIndex())) out.push(i);
+    if (!arr[i] && !reserved(i)) out.push(i);
   }
   return out;
 }
@@ -773,7 +824,7 @@ async function pickPath() {
 }
 $("pickFile").onclick = async () => {
   const p = await pickPath(); if (!p) return;
-  const target = (sel != null && !btns()[sel] && !(navOn() && sel === navIndex())) ? sel : freeSlots(0)[0];
+  const target = (sel != null && !btns()[sel] && !reserved(sel)) ? sel : freeSlots(0)[0];
   if (target == null) { alert("このページに空きマスがありません"); return; }
   setBtn(btns(), target, fileButton(p)); sel = target; markDirty(); renderGrid(); renderInspector();
 };
@@ -782,7 +833,7 @@ document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => e.preventDefault());
 
 function dropOnCell(i, e) {
-  if (navOn() && i === navIndex()) return;
+  if (reserved(i)) return;
   if (e.dataTransfer.files && e.dataTransfer.files.length) { dropFiles(i, [...e.dataTransfer.files]); return; }
   const d = dropData(e); if (!d) return;
   const arr = btns();
@@ -805,9 +856,10 @@ function dropOnPage(p, e) {
   const navI = (cfg.pages.length > 1 && cfg.nav !== false) ? navIndex() : -1;
   let slot = 0;
   while (target[slot] || slot === navI) slot++;
-  const b = d.from != null ? cfg.pages[d.page].buttons[d.from] : d.make;
+  const src = btns();   // ドラッグ元 = 今表示しているページ (フォルダを開いていればその中)
+  const b = d.from != null ? src[d.from] : d.make;
   if (!b) return;
-  if (d.from != null) setBtn(cfg.pages[d.page].buttons, d.from, null);
+  if (d.from != null) setBtn(src, d.from, null);
   setBtn(target, slot, b);
   sel = null; markDirty(); renderGrid(); renderInspector();
 }
@@ -829,7 +881,7 @@ function renderPalette() {
     el.title = it.name;
     el.ondragstart = e => e.dataTransfer.setData("text/plain", JSON.stringify({ make: JSON.parse(JSON.stringify(it.make)) }));
     el.onclick = () => {
-      if (sel == null || (navOn() && sel === navIndex())) return;
+      if (sel == null || reserved(sel)) return;
       setBtn(btns(), sel, JSON.parse(JSON.stringify(it.make)));
       markDirty(); renderGrid(); renderInspector();
     };
@@ -886,6 +938,14 @@ function actionHtml(a) {
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
+    case "folder": {
+      const fb = btns()[sel];
+      if (fb && !fb.folder) fb.folder = { buttons: [] };
+      const n = fb ? (fb.folder.buttons || []).filter(Boolean).length : 0;
+      act = `<div class="field"><button class="btn primary" type="button" id="openFolder" style="width:100%">📁 フォルダを開いて中を編集（${n} 個）</button></div>` +
+        `<div class="keyhelp">端末でこのボタンを押すと、中のボタンが表示されます。中の左上は自動で「◀ 戻る」になります。フォルダの中にさらにフォルダも作れます。</div>`;
+      break;
+    }
     case "sound": act = `<label class="row" style="margin-bottom:8px"><input type="checkbox" data-a="stop" ${a.stop ? "checked" : ""}> 鳴っている音を全部止める（■ 止めるボタン）</label>` +
       (a.stop ? "" : field("音", `<div class="row"><select data-a="file">${soundOptions(a.file || "win:tada.wav")}</select><button class="btn" type="button" id="sndAdd" title="MP3 / WAV を追加">＋</button></div>`) +
         field(`音量 ${a.volume ?? 100}%`, `<div class="row"><input type="range" min="5" max="100" step="5" data-a="volume" value="${a.volume ?? 100}" style="flex:1"><button class="btn" type="button" id="sndTest">▶ 試聴</button><button class="btn" type="button" id="sndStop">■</button></div>`) +
@@ -954,6 +1014,8 @@ function bindAction(box, a, setNew, face) {
   };
   const sTest = $("sndTest");
   if (sTest) sTest.onclick = () => testSound(a.type === "timer" ? (a.sound || "win:Alarm01.wav") : a.file, a.volume);
+  const of = $("openFolder");
+  if (of) of.onclick = () => openFolderEdit(sel);
   const sStop = $("sndStop");
   if (sStop) sStop.onclick = stopSound;
   const tm = $("tMin"), ts = $("tSec");
@@ -973,7 +1035,7 @@ function bindCommon(box, b) {
   $("del").onclick = () => { setBtn(btns(), sel, null); markDirty(); renderGrid(); renderInspector(); };
   $("dup").onclick = () => {
     const arr = btns(), C = cfg.columns * cfg.rows;
-    for (let i = 0; i < C; i++) if (!arr[i] && !(navOn() && i === navIndex())) { setBtn(arr, i, JSON.parse(JSON.stringify(b))); sel = i; break; }
+    for (let i = 0; i < C; i++) if (!arr[i] && !reserved(i)) { setBtn(arr, i, JSON.parse(JSON.stringify(b))); sel = i; break; }
     markDirty(); renderGrid(); renderInspector();
   };
 }

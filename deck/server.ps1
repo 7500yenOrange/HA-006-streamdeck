@@ -21,61 +21,84 @@ function Find-Adb {
 
 . (Join-Path $Here 'common.ps1')
 
+# ボタンの一覧を端末へ送る形に整える (アイコン・画像・ライブ表示・PC と同期するトグル)。フォルダの中も再帰で
+#   $path = フォルダの位置 ("" = ページ直下、"3" = 4 番目のボタンのフォルダの中、"3.5" = さらにその中…)
+function Initialize-DeckButtons($list, [int]$pi, [string]$path) {
+    $bi = -1
+    foreach ($btn in @($list)) {
+        $bi++
+        if ($null -eq $btn) { continue }
+        # ライブ表示 (時計/CPU/メモリ/天気)。天気は場所ごとにキーを付けて端末と対応させる
+        foreach ($face in @($btn, $btn.toggle)) {
+            if ($null -eq $face -or -not $face.live) { continue }
+            $script:RcLive = $true
+            if ($face.live -eq 'weather') {
+                $loc = $btn.liveLoc
+                if (-not $loc) { $loc = [pscustomobject]@{ name = '東京'; lat = 35.68; lon = 139.69 } }
+                $key = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.##},{1:0.##}', [double]$loc.lat, [double]$loc.lon)
+                $face | Add-Member -NotePropertyName liveKey -NotePropertyValue $key -Force
+                $face | Add-Member -NotePropertyName liveName -NotePropertyValue ([string]$loc.name) -Force
+                $script:RcWlocs[$key] = $loc
+            }
+        }
+        # 実際の PC の状態と表示を合わせるトグル (状態2 = ミュート中)
+        $src = Get-SyncSource $btn
+        if ($src) {
+            $btn | Add-Member -NotePropertyName sync -NotePropertyValue $src -Force
+            [void]$script:RcSync.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Source = $src })
+        }
+        foreach ($face in @($btn, $btn.toggle)) {   # toggle = 2 つ目の状態の見た目/動作
+            if ($null -eq $face) { continue }
+            if ($face.image) {
+                # 自分の画像 (Windows のアイコンより優先)
+                $f = Resolve-DeckImage ([string]$face.image)
+                if ($f) { $face | Add-Member -NotePropertyName img -NotePropertyValue ([Convert]::ToBase64String([IO.File]::ReadAllBytes($f))) -Force; continue }
+                Write-Warning "画像が見つかりません: $($face.image)"
+            }
+            $name = Get-ButtonIconName $face
+            if ($name) {
+                $png = Get-IconPng $name
+                if ($png) { $face | Add-Member -NotePropertyName img -NotePropertyValue ([Convert]::ToBase64String($png)) -Force }
+            }
+        }
+        # フォルダの中のボタン
+        if ($btn.action.type -eq 'folder' -and $btn.folder) {
+            Initialize-DeckButtons $btn.folder.buttons $pi $(if ($path) { "$path.$bi" } else { "$bi" })
+        }
+    }
+}
+
+# ページ番号・フォルダの位置・番号からボタンを探す
+function Resolve-DeckButton([int]$p, [string]$path, [int]$i) {
+    $list = @(@($script:Cfg.Obj.pages)[$p].buttons)
+    if ($path -and $path -ne '-') {
+        foreach ($seg in $path.Split('.')) {
+            $f = $list[[int]$seg]
+            if (-not $f -or -not $f.folder) { return $null }
+            $list = @($f.folder.buttons)
+        }
+    }
+    return $list[$i]
+}
+
 function Read-DeckConfig {
     $raw = [IO.File]::ReadAllText($ConfigPath, [Text.Encoding]::UTF8)
     $obj = $raw | ConvertFrom-Json
     $script:StartApps = $null
-    $sync = New-Object System.Collections.ArrayList
-    $live = $false
-    $wlocs = @{}
+    $script:RcSync = New-Object System.Collections.ArrayList
+    $script:RcLive = $false
+    $script:RcWlocs = @{}
     $pi = 0
     foreach ($pg in @($obj.pages)) {
-        $bi = -1
-        foreach ($btn in @($pg.buttons)) {
-            $bi++
-            if ($null -eq $btn) { continue }
-            # ライブ表示 (時計/CPU/メモリ/天気)。天気は場所ごとにキーを付けて端末と対応させる
-            foreach ($face in @($btn, $btn.toggle)) {
-                if ($null -eq $face -or -not $face.live) { continue }
-                $live = $true
-                if ($face.live -eq 'weather') {
-                    $loc = $btn.liveLoc
-                    if (-not $loc) { $loc = [pscustomobject]@{ name = '東京'; lat = 35.68; lon = 139.69 } }
-                    $key = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.##},{1:0.##}', [double]$loc.lat, [double]$loc.lon)
-                    $face | Add-Member -NotePropertyName liveKey -NotePropertyValue $key -Force
-                    $face | Add-Member -NotePropertyName liveName -NotePropertyValue ([string]$loc.name) -Force
-                    $wlocs[$key] = $loc
-                }
-            }
-            # 実際の PC の状態と表示を合わせるトグル (状態2 = ミュート中)
-            $src = Get-SyncSource $btn
-            if ($src) {
-                $btn | Add-Member -NotePropertyName sync -NotePropertyValue $src -Force
-                [void]$sync.Add([pscustomobject]@{ Page = $pi; Index = $bi; Source = $src })
-            }
-            foreach ($face in @($btn, $btn.toggle)) {   # toggle = 2 つ目の状態の見た目/動作
-                if ($null -eq $face) { continue }
-                if ($face.image) {
-                    # 自分の画像 (Windows のアイコンより優先)
-                    $f = Resolve-DeckImage ([string]$face.image)
-                    if ($f) { $face | Add-Member -NotePropertyName img -NotePropertyValue ([Convert]::ToBase64String([IO.File]::ReadAllBytes($f))) -Force; continue }
-                    Write-Warning "画像が見つかりません: $($face.image)"
-                }
-                $name = Get-ButtonIconName $face
-                if ($name) {
-                    $png = Get-IconPng $name
-                    if ($png) { $face | Add-Member -NotePropertyName img -NotePropertyValue ([Convert]::ToBase64String($png)) -Force }
-                }
-            }
-        }
+        Initialize-DeckButtons $pg.buttons $pi ''
         $pi++
     }
     [pscustomobject]@{
-        Line  = ($obj | Add-Member -NotePropertyName profile -NotePropertyValue $script:ProfileName -Force -PassThru | ConvertTo-Json -Depth 20 -Compress)
+        Line  = ($obj | Add-Member -NotePropertyName profile -NotePropertyValue $script:ProfileName -Force -PassThru | ConvertTo-Json -Depth 60 -Compress)
         Obj   = $obj
-        Sync  = $sync.ToArray()
-        Live  = $live
-        WeatherLocs = $wlocs
+        Sync  = $script:RcSync.ToArray()
+        Live  = $script:RcLive
+        WeatherLocs = $script:RcWlocs
         Stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
     }
 }
@@ -206,10 +229,10 @@ function Invoke-DeckLine([string]$line, $writer) {
         'PING' { Send-Line $writer 'PONG' }
         'HELLO' { Write-Host "[接続] $($line.Substring(6))" -ForegroundColor Green }
         'TIMER' {
-            # 端末のタイマーが 0 になった → PC で終了の音を鳴らす
+            # 端末のタイマーが 0 になった → PC で終了の音を鳴らす ("TIMER ページ 番号 [フォルダの位置]")
             $p = [int]$parts[1]; $b = [int]$parts[2]
             $btn = $null
-            try { $btn = @(@($script:Cfg.Obj.pages)[$p].buttons)[$b] } catch { }
+            try { $btn = Resolve-DeckButton $p $(if ($parts.Length -gt 3) { $parts[3] } else { '' }) $b } catch { }
             $a = if ($btn) { $btn.action } else { $null }
             $snd = if ($a -and $a.sound) { [string]$a.sound } else { 'win:Alarm01.wav' }
             Write-Host "[タイマー] $(if ($btn) { $btn.label }) 終了" -ForegroundColor Magenta
@@ -240,9 +263,10 @@ function Invoke-DeckLine([string]$line, $writer) {
             Write-Host "[YouTube] $c"
         }
         'PRESS' {
+            # "PRESS ページ 番号 トグル状態 種類 [フォルダの位置]"
             $p = [int]$parts[1]; $b = [int]$parts[2]
             $btn = $null
-            try { $btn = @(@($script:Cfg.Obj.pages)[$p].buttons)[$b] } catch { }
+            try { $btn = Resolve-DeckButton $p $(if ($parts.Length -gt 5) { $parts[5] } else { '' }) $b } catch { }
             try {
                 if ($null -eq $btn) { throw 'ボタンが見つかりません' }
                 # トグル: 端末から現在の状態 (0/1) が届く。状態 1 なら toggle 側の動作 (未指定なら通常の動作)
@@ -415,9 +439,9 @@ function Send-SyncStates($writer) {
         if (-not $cache.ContainsKey($s.Source)) { $cache[$s.Source] = Get-SyncState $s.Source }
         $st = $cache[$s.Source]
         if ($st -lt 0) { continue }
-        $key = "$($s.Page):$($s.Index)"
+        $key = "$($s.Page):$($s.Path):$($s.Index)"
         if ($script:SentState[$key] -ne $st) {
-            Send-Line $writer "STATE $($s.Page) $($s.Index) $st"
+            Send-Line $writer ("STATE $($s.Page) $($s.Index) $st" + $(if ($s.Path) { " $($s.Path)" } else { '' }))
             $script:SentState[$key] = $st
         }
     }
