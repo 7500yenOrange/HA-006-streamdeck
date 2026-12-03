@@ -1245,6 +1245,24 @@ function bindCommon(box, b) {
   };
 }
 
+// アプリ / exe ボタン: 起動中の印・起動中なら前面へ
+function runningHtml(b, second) {
+  const a = b.action || {};
+  if (second || !["app", "run"].includes(a.type)) return "";
+  if (a.type === "run" && a.args) return `<div class="keyhelp" style="margin-bottom:10px">引数付きのボタンは「起動中の印・前面に出す」の対象外です。</div>`;
+  return `<div class="field"><label>起動中のアプリ</label>
+    <label class="row"><input type="checkbox" id="runMark" ${b.running !== false ? "checked" : ""}> 起動中は端末のボタン下端に青い線を表示</label>
+    <label class="row"><input type="checkbox" id="runFocus" ${b.focusRunning !== false ? "checked" : ""}> 起動中ならタップで前面に出す（もう一つ起動しない）</label>
+    <input id="runProc" value="${esc(b.process)}" placeholder="プロセス名（自動で分からない時だけ。例: Discord）">
+    <div class="keyhelp">PC でウィンドウが開いている時を「起動中」とします。前面にあるアプリをもう一度押すと、同じアプリの別のウィンドウに切り替わります。</div></div>`;
+}
+function bindRunning(b) {
+  if (!$("runMark")) return;
+  $("runMark").onchange = e => { if (e.target.checked) delete b.running; else b.running = false; markDirty(); };
+  $("runFocus").onchange = e => { if (e.target.checked) delete b.focusRunning; else b.focusRunning = false; markDirty(); };
+  $("runProc").oninput = e => { const v = e.target.value.trim(); if (v) b.process = v; else delete b.process; markDirty(); };
+}
+
 function renderInspector() {
   const box = $("inspector");
   if (sel == null) { box.innerHTML = `<h2>ボタン</h2><div class="hint">グリッドのマスをクリックして編集します。</div>`; return; }
@@ -1297,7 +1315,9 @@ function renderInspector() {
     ${(face.live || b.live) === "weather" ? weatherLocHtml(b) : ""}
     ${second ? `<label class="row" style="margin-bottom:10px"><input type="checkbox" id="sameAct" ${sameAction ? "checked" : ""}> 状態1と同じ動作（ミュートなど、同じキーで ON/OFF するもの）</label>` : ""}
     ${sameAction ? "" : actionHtml(a)}
+    ${runningHtml(b, second)}
     ${footer}`;
+  bindRunning(b);
 
   box.querySelectorAll("[data-f]").forEach(el => el.oninput = () => {
     const k = el.dataset.f, v = el.value;

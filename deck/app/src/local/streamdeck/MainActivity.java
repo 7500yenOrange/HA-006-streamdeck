@@ -198,6 +198,11 @@ public class MainActivity extends Activity {
                     // "STATE ページ 番号 状態 [フォルダの位置]"
                     try { deck.setStateAt(Integer.parseInt(p[0]), p.length > 3 ? p[3] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
                     catch (Exception ignored) { }
+                } else if (cmd.equals("RUN")) {
+                    // "RUN ページ 番号 0|1 [フォルダの位置]": アプリが PC で起動中か
+                    String[] p = arg.split(" ");
+                    try { deck.setRunning(Integer.parseInt(p[0]), p.length > 3 ? p[3] : "", Integer.parseInt(p[1]), Integer.parseInt(p[2])); }
+                    catch (Exception ignored) { }
                 } else if (cmd.equals("AUTO")) {
                     try {
                         int n = Integer.parseInt(arg.trim());
@@ -329,6 +334,7 @@ public class MainActivity extends Activity {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF r = new RectF();
         final RectF ir = new RectF();
+        final RectF rr = new RectF();   // 起動中の印
         final Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         final HashMap<String, Bitmap> images = new HashMap<String, Bitmap>();
 
@@ -341,6 +347,7 @@ public class MainActivity extends Activity {
             boolean switched = profileName != null && !np.equals(profileName);
             profileName = np;
             cfg = c;
+            running.clear();   // 起動中の印は PC が送り直す
             if (switched) {
                 // 別のプロファイルに切り替わったら最初のページから
                 page = 0;
@@ -473,6 +480,14 @@ public class MainActivity extends Activity {
 
         void setState(int pg, int i, int s) { setStateAt(pg, pathStr(), i, s); }
 
+        // アプリボタンの起動中の印 (キーは addr)
+        final HashMap<String, Integer> running = new HashMap<String, Integer>();
+
+        void setRunning(int pg, String path, int i, int s) {
+            Integer old = running.put(addr(pg, path, i), s);
+            if (old == null || old != s) invalidate();
+        }
+
         void setStateAt(int pg, String path, int i, int s) {
             String k = stateKeyAt(pg, path, i);
             SharedPreferences sp = getSharedPreferences("toggle", MODE_PRIVATE);
@@ -597,6 +612,15 @@ public class MainActivity extends Activity {
                     p.setStrokeWidth(m * 0.015f);
                     cv.drawCircle(dx, dy, dr, p);
                     p.setStyle(Paint.Style.FILL);
+                }
+
+                Integer rs = running.get(addr(page, pathStr(), i));
+                if (rs != null && rs == 1) {
+                    // 下端の短い線: PC で起動中のアプリ (タスクバーの印と同じ考え方)
+                    float bw = m * 0.16f, bh = m * 0.035f, by = r.bottom - m * 0.045f;
+                    rr.set(r.centerX() - bw, by - bh, r.centerX() + bw, by);
+                    p.setColor(0xFF60A5FA);
+                    cv.drawRoundRect(rr, bh / 2, bh / 2, p);
                 }
 
                 p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));

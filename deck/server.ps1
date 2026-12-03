@@ -47,6 +47,11 @@ function Initialize-DeckButtons($list, [int]$pi, [string]$path) {
             $btn | Add-Member -NotePropertyName sync -NotePropertyValue $src -Force
             [void]$script:RcSync.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Source = $src })
         }
+        # 起動中の印を付けるアプリボタン (running: false で付けない)
+        if ($btn.running -ne $false) {
+            $rp = Get-ActionProcess $btn
+            if ($rp) { [void]$script:RcRun.Add([pscustomobject]@{ Page = $pi; Index = $bi; Path = $path; Proc = $rp }) }
+        }
         foreach ($face in @($btn, $btn.toggle)) {   # toggle = 2 つ目の状態の見た目/動作
             if ($null -eq $face) { continue }
             if ($face.image) {
@@ -86,6 +91,7 @@ function Read-DeckConfig {
     $obj = $raw | ConvertFrom-Json
     $script:StartApps = $null
     $script:RcSync = New-Object System.Collections.ArrayList
+    $script:RcRun = New-Object System.Collections.ArrayList
     $script:RcLive = $false
     $script:RcWlocs = @{}
     $pi = 0
@@ -97,6 +103,7 @@ function Read-DeckConfig {
         Line  = ($obj | Add-Member -NotePropertyName profile -NotePropertyValue $script:ProfileName -Force -PassThru | ConvertTo-Json -Depth 60 -Compress)
         Obj   = $obj
         Sync  = $script:RcSync.ToArray()
+        Run   = $script:RcRun.ToArray()
         Live  = $script:RcLive
         WeatherLocs = $script:RcWlocs
         Stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
@@ -326,6 +333,9 @@ function Invoke-DeckLine([string]$line, $writer) {
                 Write-Host "[押下] $lbl"
                 if ($act.type -eq 'profile') { Switch-DeckProfile ([string]$act.name) }   # プロファイル切り替え (次のループで新しい配置を送る)
                 elseif ($act.type -eq 'multi') { Start-DeckJob $act $lbl }   # 複数の手順は裏で実行 (待ちの間も端末が止まらない)
+                elseif ($kind -eq 'tap' -and $act -eq $btn.action -and $btn.focusRunning -ne $false -and ($rp = Get-ActionProcess $btn) -and (Show-RunningApp $rp)) {
+                    Write-Host '  → 起動中なので前面に出しました'   # アプリボタン: 起動中ならもう一つ起動せず前面へ
+                }
                 else { Invoke-DeckAction $act }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
                 Add-DeckUsage $useProfile $p $usePage $usePath $b ([string]$btn.label) $kind $true
@@ -491,6 +501,31 @@ function Send-SyncStates($writer) {
     }
 }
 
+# アプリボタンの起動中の印: 変わったものだけ "RUN page index 0|1 [フォルダの位置]"
+#   裏で常駐するアプリ (Edge・ストアアプリ等) があるので、ウィンドウが開いている時だけ起動中とする
+function Send-RunStates($writer) {
+    $list = @($script:Cfg.Run)
+    if (-not $list.Count) { return }
+    $procs = [Diagnostics.Process]::GetProcesses()
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in $procs) { [void]$names.Add($p.ProcessName) }
+    $cache = @{}
+    foreach ($r in $list) {
+        $n = $r.Proc.Name
+        if (-not $cache.ContainsKey($n)) {
+            $on = $names.Contains($n) -and (Find-ProcWindows $n $procs).Count -gt 0
+            $cache[$n] = [int]$on
+        }
+        $st = $cache[$n]
+        $key = "$($r.Page):$($r.Path):$($r.Index)"
+        if ($script:SentRun[$key] -ne $st) {
+            Send-Line $writer ("RUN $($r.Page) $($r.Index) $st" + $(if ($r.Path) { " $($r.Path)" } else { '' }))
+            $script:SentRun[$key] = $st
+        }
+    }
+    foreach ($p in $procs) { $p.Dispose() }
+}
+
 # YouTube の再生状態とサムネイルを端末へ (変わった時だけ)
 function Send-YtState($writer) {
     $alive = $Shared.YtJson -and (([DateTime]::UtcNow - $Shared.YtSeen).TotalSeconds -lt 6)
@@ -545,6 +580,7 @@ function Connect-DeckClient($client) {
     $nextSmart = Get-Date
     $nextProfRules = Get-Date
     $script:SentState = @{}
+    $script:SentRun = @{}
     $script:SentYtVer = -2
     $script:SentThumbs = New-Object 'System.Collections.Generic.HashSet[string]'
     # 接続した時点ですでに再生中なら切り替えない (サーバー再起動のたびにページが飛ばないように)
@@ -560,6 +596,7 @@ function Connect-DeckClient($client) {
             $nextLive = (Get-Date).AddSeconds(1)
             if ($script:Cfg.Live -and (Get-Date) -ge $nextWeather) { $nextWeather = (Get-Date).AddSeconds(30); Update-Weather }
             Send-Live $writer
+            Send-RunStates $writer
         }
         if ((Get-Date) -ge $nextSync) {
             $nextSync = (Get-Date).AddMilliseconds(400)
@@ -593,6 +630,7 @@ function Connect-DeckClient($client) {
                 Update-SmartRules
                 $sentAuto = -2
                 $script:SentState = @{}
+                $script:SentRun = @{}
                 $nextWeather = Get-Date   # 天気の場所が増えていたらすぐ取る
                 Send-Line $writer ("CONFIG " + $script:Cfg.Line)
                 Write-Host "[設定] プロファイル「$($script:ProfileName)」を読み込みました" -ForegroundColor Cyan

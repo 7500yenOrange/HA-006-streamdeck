@@ -1,6 +1,6 @@
 ﻿# Android Stream Deck - server.ps1 / editor.ps1 共通処理 (キー入力・アイコン取得・アプリ解決)
 
-if (-not ('DeckIcon' -as [type])) {
+if (-not ('DeckWin' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -391,6 +391,43 @@ public static class DeckSys {
     public static void NoInherit(IntPtr h) { SetHandleInformation(h, 1 /* HANDLE_FLAG_INHERIT */, 0); }
 }
 
+// 起動中アプリのウィンドウ探し (タスクバーに出るような普通のウィンドウ。ストアアプリは ApplicationFrameHost の枠ごと)
+public static class DeckWin {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+
+    static string Cls(IntPtr h) { var sb = new System.Text.StringBuilder(128); GetClassName(h, sb, sb.Capacity); return sb.ToString(); }
+    static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+
+    // pids のプロセスのウィンドウ (手前から順)。無ければ空
+    public static IntPtr[] Find(int[] pids) {
+        var set = new HashSet<uint>(); foreach (var p in pids) set.Add((uint)p);
+        var res = new List<IntPtr>();
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h) || GetWindow(h, 4 /* GW_OWNER */) != IntPtr.Zero) return true;
+            if ((GetWindowLong(h, -20 /* GWL_EXSTYLE */) & 0x80 /* WS_EX_TOOLWINDOW */) != 0) return true;
+            int cloaked; if (DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, out cloaked, 4) == 0 && cloaked != 0) return true;
+            if (GetWindowTextLength(h) == 0) return true;
+            if (set.Contains(Pid(h))) { res.Add(h); return true; }
+            if (Cls(h) == "ApplicationFrameWindow") {
+                bool hit = false;
+                EnumChildWindows(h, (c, l2) => { if (set.Contains(Pid(c))) { hit = true; return false; } return true; }, IntPtr.Zero);
+                if (hit) res.Add(h);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return res.ToArray();
+    }
+}
+
 // Windows のシェルからアプリ/ファイルのアイコンを PNG で取り出す
 public static class DeckIcon {
     [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -708,6 +745,87 @@ function Get-TargetProcessName([string]$t) {
     if ($id -and $id -match '([^\\.]+)\.exe(\.\d+)?$') { return $Matches[1] }
     if ($t -match '([^\\.]+)\.exe$') { return $Matches[1] }
     return $t
+}
+
+# ---- 起動中アプリ (起動中の印 / 起動中ならタップで前面へ) ----
+$script:ProcCache = @{}    # 動作のキー → @{ Name = プロセス名; Packaged = ストアアプリか } / $false (分からない)
+$script:AppTargets = $null # スタートメニューの AppID → 実体のパス (shell:AppsFolder から)
+$script:ProcAlias = @{ LineLauncher = 'LINE' }   # 起動用の exe と本体の exe が違うもの
+$script:NoTrackProcs ='explorer', 'rundll32', 'cmd', 'powershell', 'pwsh', 'wscript', 'cscript', 'conhost', 'mmc', 'control'
+
+function Get-AppTargetPath([string]$id) {
+    if ($null -eq $script:AppTargets) {
+        $script:AppTargets = @{}
+        try {
+            foreach ($it in (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items()) {
+                $t = [string]$it.ExtendedProperty('System.Link.TargetParsingPath')
+                if ($t) { $script:AppTargets[[string]$it.Path] = $t }
+            }
+        } catch { }
+    }
+    return $script:AppTargets[$id]
+}
+
+# ボタンの動作 (app / run) → 起動中か調べるプロセス。分からない・対象外なら $null
+#   btn.process を書けばそれを優先 (exe 名、.exe は省略可)
+function Get-ActionProcess($btn) {
+    $a = $btn.action
+    if (-not $a -or $a.type -notin 'app', 'run') { return $null }
+    if ($a.type -eq 'run' -and $a.args) { return $null }   # 引数付き (ファイルを開く等) は対象外
+    if ($btn.process) { return @{ Name = ([string]$btn.process -replace '\.exe$', ''); Packaged = $false } }
+    $key = "$($a.type)|$($a.name)$($a.path)"
+    if ($script:ProcCache.ContainsKey($key)) { $r = $script:ProcCache[$key]; if ($r) { return $r } else { return $null } }
+    $exe = $null; $pk = $false
+    try {
+        if ($a.type -eq 'run') {
+            $p = [string]$a.path
+            if ($p -match '\.lnk$' -and (Test-Path -LiteralPath $p)) { $p = (New-Object -ComObject WScript.Shell).CreateShortcut($p).TargetPath }
+            if ($p -match '\.exe$') { $exe = $p }
+        } else {
+            $id = Resolve-App ([string]$a.name)
+            if ($id -match '\.exe$') { $exe = $id }
+            elseif ($id) {
+                $t = Get-AppTargetPath $id
+                if ($t -match '\.exe$') { $exe = $t }
+                elseif ($id -match '^([^!]+)!(.+)$') {
+                    # ストアアプリ: パッケージの説明書 (AppxManifest.xml) から exe 名
+                    $fam = $Matches[1]; $app = $Matches[2]
+                    $pkg = Get-AppxPackage -Name ($fam -replace '_[^_]+$', '') | Where-Object { $_.PackageFamilyName -eq $fam } | Select-Object -First 1
+                    if ($pkg) {
+                        $m = [xml](Get-Content -LiteralPath (Join-Path $pkg.InstallLocation 'AppxManifest.xml') -Raw -Encoding UTF8)
+                        $exe = [string](@($m.Package.Applications.Application) | Where-Object { $_.Id -eq $app } | Select-Object -First 1).Executable
+                        $pk = $true
+                    }
+                }
+            }
+        }
+    } catch { }
+    $r = $false
+    if ($exe -and $exe -notmatch '\$') {
+        $n = [IO.Path]::GetFileNameWithoutExtension($exe)
+        if ($script:ProcAlias[$n]) { $n = $script:ProcAlias[$n] }
+        if ($n -and $n -notin $script:NoTrackProcs) { $r = @{ Name = $n; Packaged = $pk } }
+    }
+    $script:ProcCache[$key] = $r
+    if ($r) { return $r } else { return $null }
+}
+
+# プロセス名 → そのウィンドウ (手前から順)
+function Find-ProcWindows([string]$name, $procs) {
+    if (-not $procs) { $procs = [Diagnostics.Process]::GetProcesses() }
+    $ids = @($procs | Where-Object { $_.ProcessName -eq $name } | ForEach-Object { $_.Id })
+    if (-not $ids.Count) { return @() }
+    return @([DeckWin]::Find([int[]]$ids))
+}
+
+# 起動中ならウィンドウを前面へ (もう前面なら同じアプリの次のウィンドウへ)。出せたら $true
+function Show-RunningApp($proc) {
+    $wins = Find-ProcWindows $proc.Name
+    if (-not $wins.Count) { return $false }
+    $fg = [DeckInput]::Foreground()
+    $h = $wins[0]
+    if ($wins.Count -gt 1 -and $fg -eq $wins[0]) { $h = $wins[$wins.Count - 1] }   # 一番奥のウィンドウを手前へ = 順に切り替わる
+    return [DeckInput]::Focus($h)
 }
 
 function Find-TargetWindow([string]$t) {
