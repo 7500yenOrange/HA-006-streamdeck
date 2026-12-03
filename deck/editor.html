@@ -93,6 +93,15 @@
   .hkrow .hkkeys:focus { outline: 2px solid var(--accent); }
   .hkrow .hkerr { grid-column: 1 / -1; color: var(--danger); font-size: 12px; }
   .hkrow .hkok { grid-column: 1 / -1; color: #16a34a; font-size: 12px; }
+  #recDlg { width: min(720px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  #recDlg::backdrop { background: rgba(0,0,0,.45); }
+  #recStatus { margin: 10px 0; font-weight: 600; min-height: 1.4em; }
+  #recStatus.on { color: var(--danger); }
+  #recList { display: flex; flex-wrap: wrap; gap: 6px; max-height: 40vh; overflow: auto; margin: 8px 0; }
+  #recList .rk { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 9px; border-radius: 999px; background: var(--accent-soft); font: 13px Consolas, monospace; }
+  #recList .rk i { font-style: normal; color: var(--muted); font-size: 11px; }
+  #recList .rk button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 4px; }
+  #recList .rk button:hover { color: var(--danger); }
   #usageDlg { width: min(900px, 94vw); max-height: 86vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   #usageDlg::backdrop { background: rgba(0,0,0,.45); }
   .udhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -229,6 +238,21 @@
   <div class="keyhelp">端末 (Android 6) で表示できる絵文字だけ並べています。クリックで決定。</div>
 </dialog>
 
+<dialog id="recDlg">
+  <div class="udhead">
+    <b>⏺ キー操作を記録</b>
+    <span class="spacer"></span>
+    <button class="btn primary" id="recStart">記録開始</button>
+    <button class="btn" id="recStop" disabled>■ 停止</button>
+    <button class="btn" id="recClose">閉じる</button>
+  </div>
+  <div class="keyhelp">「記録開始」の 3 秒後から記録します。その間に記録したいアプリへ切り替えて（クリックや Alt+Tab）、キーを押してください。終わったらこの画面に戻って「■ 停止」（60 秒で自動停止）。戻る時に押した Alt+Tab などは ✕ で消せます。<br>⚠ パスワードなど秘密の文字は打たないでください。記録はこの画面に出すだけで、「手順に追加」するまでどこにも保存しません。マウスの操作は記録しません。</div>
+  <div id="recStatus"></div>
+  <label class="row"><input type="checkbox" id="recTiming" checked> 待ち時間も再現する（0.25 秒以上あいた所に「待つ」を入れる）</label>
+  <div id="recList"></div>
+  <div class="row" style="justify-content:flex-end"><button class="btn primary" id="recAdd" disabled>手順に追加</button></div>
+</dialog>
+
 <dialog id="hkDlg">
   <div class="udhead">
     <b>⌨ PC のホットキー</b>
@@ -297,6 +321,9 @@ const PRESETS = [
   { label: "", icon: "📅", live: "date", color: "#111827", action: { type: "none" } },
   { label: "", icon: "📈", live: "cpu", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
   { label: "", icon: "📊", live: "mem", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
+  { label: "", icon: "🎮", live: "gpu", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
+  { label: "", icon: "🌐", live: "net", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
+  { label: "", icon: "💾", live: "disk", liveDrive: "C", color: "#1f2937", action: { type: "run", path: "C:\\" } },
   { label: "", icon: "🎵", live: "media", color: "#111827", action: { type: "keys", keys: "media_play_pause" }, _name: "再生中の曲" },
   { label: "", icon: "⛅", live: "weather", liveLoc: { name: "東京", lat: 35.68, lon: 139.69 }, color: "#0c4a6e", action: { type: "none" } },
   { label: "アプリへ\nショートカット", appIcon: "Adobe Photoshop 2026", color: "#2b2f3a", action: { type: "keys", keys: "ctrl+n", target: "Adobe Photoshop 2026", launch: true } },
@@ -415,6 +442,97 @@ function stepFields(s, i) {
   return `<div class="warn">この手順（${esc(s.type)}）は使えません。種類を選び直してください。</div>`;
 }
 
+// ---- マクロ記録: PC で押したキーを「複数の手順」にする ----
+const VK_NAMES = { 0x11: "ctrl", 0xA2: "ctrl", 0xA3: "ctrl", 0x10: "shift", 0xA0: "shift", 0xA1: "shift", 0x12: "alt", 0xA4: "alt", 0xA5: "alt", 0x5B: "win", 0x5C: "win",
+  0x0D: "enter", 0x1B: "esc", 0x09: "tab", 0x20: "space", 0x08: "backspace", 0x2E: "delete", 0x2D: "insert", 0x24: "home", 0x23: "end", 0x21: "pageup", 0x22: "pagedown",
+  0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down", 0x2C: "printscreen", 0x14: "capslock", 0xBB: "plus", 0xBD: "minus", 0xBC: "comma", 0xBE: "period",
+  0xAD: "volume_mute", 0xAE: "volume_down", 0xAF: "volume_up", 0xB0: "media_next", 0xB1: "media_prev", 0xB2: "media_stop", 0xB3: "media_play_pause" };
+const vkName = v => VK_NAMES[v] || (v >= 0x41 && v <= 0x5A ? String.fromCharCode(v + 32) : v >= 0x30 && v <= 0x39 ? String.fromCharCode(v) : v >= 0x70 && v <= 0x87 ? "f" + (v - 0x6F) : "vk" + v);
+const MODS = ["ctrl", "shift", "alt", "win"];
+// [仮想キー, 押した(1)/離した(0), ミリ秒] の並び → キーの組み合わせ ("ctrl+s") と押した時刻
+function recCombos(events) {
+  const held = new Set(), alone = {}, out = [];
+  for (const [vk, dn, ms] of events) {
+    const n = vkName(vk);
+    if (MODS.includes(n)) {
+      if (dn) { if (!held.has(n)) { held.add(n); alone[n] = ms; } continue; }
+      if (!held.has(n)) continue;
+      // 修飾キーだけを押して離した (Win キー単体・Ctrl+Shift など)
+      if (alone[n] != null) { out.push({ k: MODS.filter(m => held.has(m)).join("+"), ms: alone[n] }); for (const m of held) alone[m] = null; }
+      held.delete(n);
+    } else if (dn) {
+      out.push({ k: [...MODS.filter(m => held.has(m)), n].join("+"), ms });
+      for (const m of held) alone[m] = null;
+    }
+  }
+  return out.sort((x, y) => x.ms - y.ms);
+}
+// 組み合わせの並び → 手順 (キー入力をまとめ、間があいた所に「待つ」)
+function recSteps(items, timing) {
+  const steps = []; let cur = null, prev = null;
+  for (const it of items) {
+    const gap = prev == null ? 0 : it.ms - prev;
+    if (timing && gap >= 250) { steps.push({ type: "wait", ms: Math.min(60000, Math.round(gap / 100) * 100) }); cur = null; }
+    if (!cur) { cur = { type: "keys", keys: "" }; steps.push(cur); }
+    cur.keys += (cur.keys ? " " : "") + it.k;
+    prev = it.ms;
+  }
+  return steps;
+}
+let recTarget = null, recItems = [], recTimer = null;
+function openRec(a) {
+  recTarget = a; recItems = [];
+  renderRec(); setRecStatus("", false);
+  $("recStart").disabled = false; $("recStop").disabled = true;
+  $("recDlg").showModal();
+}
+function setRecStatus(t, on) { const s = $("recStatus"); s.textContent = t; s.classList.toggle("on", !!on); }
+function renderRec() {
+  const box = $("recList");
+  box.innerHTML = recItems.length ? recItems.map((it, i) => {
+    const gap = i ? ((it.ms - recItems[i - 1].ms) / 1000).toFixed(1) : null;
+    return `<span class="rk">${gap != null ? `<i>+${gap}s</i>` : ""}${esc(it.k)}<button type="button" data-ri="${i}" title="消す">✕</button></span>`;
+  }).join("") : `<div class="keyhelp">まだ記録がありません</div>`;
+  box.querySelectorAll("[data-ri]").forEach(b => b.onclick = () => { recItems.splice(+b.dataset.ri, 1); renderRec(); });
+  $("recAdd").disabled = !recItems.length;
+}
+async function recPoll() {
+  let s; try { s = await (await fetch("/api/rec")).json(); } catch { return; }
+  if (!recTimer) return;   // 待っている間に停止された
+  if (s.state === 1) setRecStatus(`あと ${Math.ceil(-s.left / 1000)} 秒で記録を始めます… 記録したいアプリへ切り替えてください`, true);
+  else if (s.state === 2) setRecStatus(`● 記録中… ${s.count} 件（残り ${Math.ceil(s.left / 1000)} 秒）`, true);
+  else await recStop();   // 60 秒で自動停止した
+}
+async function recStop() {
+  clearInterval(recTimer); recTimer = null;
+  let j = { events: [] };
+  try { j = await post("/api/rec/stop", ""); } catch (e) { setRecStatus("停止できませんでした: " + e.message, false); }
+  recItems = recCombos(j.events || []);
+  setRecStatus(recItems.length ? `${recItems.length} 個のキー操作を記録しました。要らないものは ✕ で消してから「手順に追加」` : "キー操作がありませんでした", false);
+  $("recStart").disabled = false; $("recStop").disabled = true;
+  renderRec();
+}
+function bindRecDlg() {
+$("recStart").onclick = async () => {
+  try { await post("/api/rec/start?delay=3000&max=60", ""); } catch (e) { setRecStatus("開始できませんでした: " + e.message, false); return; }
+  recItems = []; renderRec();
+  $("recStart").disabled = true; $("recStop").disabled = false;
+  clearInterval(recTimer); recTimer = setInterval(recPoll, 300); recPoll();
+};
+$("recStop").onclick = recStop;
+$("recClose").onclick = async () => {
+  if (recTimer) { clearInterval(recTimer); recTimer = null; try { await post("/api/rec/stop", ""); } catch { } }   // 記録中なら止めて捨てる
+  recItems = []; $("recDlg").close();
+};
+$("recDlg").oncancel = e => { e.preventDefault(); $("recClose").onclick(); };
+$("recAdd").onclick = () => {
+  if (!recTarget || !recItems.length) return;
+  (recTarget.actions || (recTarget.actions = [])).push(...recSteps(recItems, $("recTiming").checked));
+  recItems = []; $("recDlg").close();
+  markDirty(); renderGrid(); renderInspector();
+};
+}
+
 function stepsHtml(a) {
   const steps = a.actions || (a.actions = []);
   return `<div class="steps">` + steps.map((s, i) => `<div class="step">
@@ -425,7 +543,7 @@ function stepsHtml(a) {
         <button type="button" class="mini" data-mv="${i}:1" title="下へ" ${i === steps.length - 1 ? "disabled" : ""}>↓</button>
         <button type="button" class="mini danger" data-rm-step="${i}" title="この手順を削除">✕</button></div>
       ${stepFields(s || { type: "keys" }, i)}</div>`).join("") + `</div>
-    <div class="row" style="margin:6px 0 4px"><button class="btn" type="button" id="addStep">＋ 手順を追加</button><button class="btn" type="button" id="addWait">＋ 待つ</button></div>
+    <div class="row" style="margin:6px 0 4px"><button class="btn" type="button" id="addStep">＋ 手順を追加</button><button class="btn" type="button" id="addWait">＋ 待つ</button><button class="btn" type="button" id="recOpen" title="PC で押したキーをそのまま手順にする">⏺ キー操作を記録</button></div>
     <datalist id="al-step">${apps.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
     <div class="keyhelp">上から順に実行します。例: アプリ起動 → 3 秒待つ → キー入力。待っている間も端末の他のボタンは使えます。途中で失敗するとそこで止まり、端末に知らせます。</div>`;
 }
@@ -462,6 +580,8 @@ function bindSteps(box, a) {
   const add = $("addStep"), wait = $("addWait");
   if (add) add.onclick = () => { steps.push({ type: "keys", keys: "" }); redraw(); };
   if (wait) wait.onclick = () => { steps.push({ type: "wait", ms: 1000 }); redraw(); };
+  const ro = $("recOpen");
+  if (ro) ro.onclick = () => openRec(a);
 }
 
 let cfg = null, pageIdx = 0, sel = null, dirty = false, apps = [], palMode = "apps";
@@ -515,7 +635,18 @@ function iconName(b) {
 }
 // 状態ごとの見た目 (端末と同じ規則: 状態2で未指定の項目は状態1を引き継ぐ)
 // ---- ライブ表示 ----
-const LIVE_KINDS = { clock: "時計", date: "日付", cpu: "CPU 使用率", mem: "メモリ使用率", weather: "天気", media: "再生中の曲（ジャケット・曲名）" };
+const LIVE_KINDS = { clock: "時計", date: "日付", cpu: "CPU 使用率", mem: "メモリ使用率", gpu: "GPU 使用率", net: "ネットワーク速度（↓受信 / ↑送信）", disk: "ディスクの空き容量", weather: "天気", media: "再生中の曲（ジャケット・曲名）" };
+let drives = null;
+async function loadDrives() {
+  try { drives = [].concat(await (await fetch("/api/drives")).json()); } catch { drives = ["C"]; }
+  renderInspector();
+}
+function diskHtml(b) {
+  if (!drives) { loadDrives(); drives = []; }
+  const cur = b.liveDrive || "C", list = drives.includes(cur) ? drives : [cur, ...drives];
+  return field("ドライブ", `<select id="liveDrive">${list.map(d => `<option value="${d}" ${d === cur ? "selected" : ""}>${d}:</option>`).join("")}</select>`) +
+    `<div class="keyhelp" style="margin:-4px 0 10px">空き容量を表示し、下のバーは使っている割合です（10 秒ごとに更新）。</div>`;
+}
 const CITIES = [["東京", 35.68, 139.69], ["横浜", 35.44, 139.64], ["大阪", 34.69, 135.5], ["名古屋", 35.18, 136.91], ["札幌", 43.06, 141.35],
   ["仙台", 38.27, 140.87], ["新潟", 37.92, 139.04], ["金沢", 36.56, 136.66], ["京都", 35.01, 135.77], ["広島", 34.39, 132.46],
   ["高松", 34.34, 134.05], ["福岡", 33.59, 130.4], ["鹿児島", 31.6, 130.56], ["那覇", 26.21, 127.68]];
@@ -526,6 +657,9 @@ function liveSample(kind, b) {
     case "date": return { main: `${d.getMonth() + 1}/${d.getDate()}`, sub: `${wd}曜日` };
     case "cpu": return { main: "23%", sub: "CPU", bar: 23 };
     case "mem": return { main: "61%", sub: "メモリ", bar: 61 };
+    case "gpu": return { main: "35%", sub: "GPU", bar: 35 };
+    case "net": return { main: "↓ 1.2 MB/s", sub: "↑ 85 KB/s" };
+    case "disk": return { main: "198 GB", sub: `${b.liveDrive || "C"}: の空き`, bar: 79 };
     case "weather": return { main: "☀ 18°", sub: `${(b.liveLoc && b.liveLoc.name) || "東京"} 晴れ` };
     case "media": return { main: "♪", sub: "曲名 / アーティスト" };
   }
@@ -1527,6 +1661,7 @@ function renderInspector() {
       <div class="keyhelp" style="margin-bottom:10px">${syncNote(b) || "状態1で押す → 状態1の動作を実行して状態2の見た目へ。状態2で押す → 状態2の動作を実行して状態1へ戻ります。"}</div>` : ""}
     ${faceHtml(face, second ? b : null)}
     ${(face.live || b.live) === "weather" ? weatherLocHtml(b) : ""}
+    ${(face.live || b.live) === "disk" ? diskHtml(face) : ""}
     ${second ? `<label class="row" style="margin-bottom:10px"><input type="checkbox" id="sameAct" ${sameAction ? "checked" : ""}> 状態1と同じ動作（ミュートなど、同じキーで ON/OFF するもの）</label>` : ""}
     ${sameAction ? "" : actionHtml(a)}
     ${runningHtml(b, second)}
@@ -1540,6 +1675,8 @@ function renderInspector() {
     if (k === "live") renderInspector();   // 天気の場所の欄を出し入れ
   });
   bindWeatherLoc(b);
+  const ld = $("liveDrive");
+  if (ld) ld.onchange = () => { face.liveDrive = ld.value; markDirty(); renderGrid(); };
   bindImage(face);
   const eb = $("emojiBtn");
   if (eb) eb.onclick = () => openEmoji(v => { const inp = $("iconInput"); inp.value = v; inp.dispatchEvent(new Event("input")); });
@@ -1594,6 +1731,7 @@ $("uClose").onclick = () => $("usageDlg").close();
 $("emojiQ").oninput = renderEmoji;
 $("emojiClose").onclick = () => $("emojiDlg").close();
 $("emojiNone").onclick = () => { $("emojiDlg").close(); if (emojiPick) emojiPick(""); };
+bindRecDlg();
 $("hkBtn").onclick = async () => { await loadHotkeys(); renderHotkeys(); $("hkDlg").showModal(); };
 $("hkAdd").onclick = () => { hk.hotkeys.push({ keys: "", do: "next" }); renderHotkeys(); };
 $("hkSave").onclick = saveHotkeys;

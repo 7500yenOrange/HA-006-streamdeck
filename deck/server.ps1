@@ -32,6 +32,7 @@ function Initialize-DeckButtons($list, [int]$pi, [string]$path) {
         foreach ($face in @($btn, $btn.toggle)) {
             if ($null -eq $face -or -not $face.live) { continue }
             $script:RcLive = $true
+            $script:RcKinds[[string]$face.live] = $true   # GPU・ネットなどは使われている時だけ測る
             if ($face.live -eq 'weather') {
                 $loc = $btn.liveLoc
                 if (-not $loc) { $loc = [pscustomobject]@{ name = '東京'; lat = 35.68; lon = 139.69 } }
@@ -101,6 +102,7 @@ function Read-DeckConfig {
     $script:RcVol = New-Object System.Collections.ArrayList
     $script:RcClip = $false
     $script:RcLive = $false
+    $script:RcKinds = @{}
     $script:RcWlocs = @{}
     $pi = 0
     foreach ($pg in @($obj.pages)) {
@@ -115,6 +117,7 @@ function Read-DeckConfig {
         Vol   = $script:RcVol.ToArray()
         Clip  = $script:RcClip
         Live  = $script:RcLive
+        Kinds = $script:RcKinds
         WeatherLocs = $script:RcWlocs
         Stamp = (Get-Item $ConfigPath).LastWriteTimeUtc
     }
@@ -172,6 +175,20 @@ function Send-Live($writer) {
         cpu = [DeckSys]::Cpu()
         mem = [DeckSys]::Mem()
         w   = $w
+    }
+    # GPU 使用率・ネットワーク速度 (バイト/秒)・ドライブの空き (使っているボタンがある時だけ)
+    $kinds = $script:Cfg.Kinds
+    if ($kinds -and $kinds.gpu) { $o.gpu = [DeckStat]::Gpu() }
+    if ($kinds -and $kinds.net) { $o.net = @([DeckStat]::Net()) }
+    if ($kinds -and $kinds.disk) {
+        if (-not $script:DiskAt -or ((Get-Date) - $script:DiskAt).TotalSeconds -ge 10) {
+            $d = @{}
+            foreach ($dr in [IO.DriveInfo]::GetDrives()) {
+                try { if ($dr.IsReady -and $dr.DriveType -in 'Fixed', 'Removable') { $d[$dr.Name.Substring(0, 1)] = @([double]$dr.AvailableFreeSpace, [double]$dr.TotalSize) } } catch { }
+            }
+            $script:DiskInfo = $d; $script:DiskAt = Get-Date
+        }
+        $o.disk = $script:DiskInfo
     }
     # クリップボード履歴 (ボタンがある時だけ。表示用に先頭 80 文字まで)
     if ($script:Cfg.Clip) {

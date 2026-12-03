@@ -237,6 +237,31 @@ function Invoke-EditorRequest($ctx) {
             $names = @(); try { $names = @([DeckAudio]::AppNames()) } catch { }
             Send-Text $ctx (ConvertTo-Json -InputObject $names -Compress)
         }
+        'POST /api/rec/start' {
+            # マクロ記録の開始 (delay ミリ秒後から、最大 max 秒)
+            if (-not (Test-EditorRequest $ctx)) { return }
+            $delay = 3000; $max = 60
+            try { $delay = [int](Get-Query $ctx 'delay'); $max = [int](Get-Query $ctx 'max') } catch { }
+            if ($max -le 0) { $max = 60 }
+            [DeckRec]::Start($delay, $max)
+            Send-Text $ctx '{"ok":true}'
+        }
+        'POST /api/rec/stop' {
+            # 停止して記録を返す (サーバーには残さない)
+            if (-not (Test-EditorRequest $ctx)) { return }
+            [DeckRec]::Stop()
+            $ev = [DeckRec]::Events()
+            [DeckRec]::Clear()
+            Send-Text $ctx ('{"events":' + $ev + '}')
+        }
+        'GET /api/rec' {
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ state = [DeckRec]::State; count = [DeckRec]::Count; left = [DeckRec]::Left } -Compress)
+        }
+        'GET /api/drives' {
+            # ディスクの空き容量の候補 (内蔵・外付けのドライブ文字)
+            $names = @([IO.DriveInfo]::GetDrives() | Where-Object { try { $_.IsReady -and $_.DriveType -in 'Fixed', 'Removable' } catch { $false } } | ForEach-Object { $_.Name.Substring(0, 1) })
+            Send-Text $ctx (ConvertTo-Json -InputObject $names -Compress)
+        }
         'GET /api/windows' {
             # ウィンドウ配置の候補: 今ウィンドウを開いているアプリのプロセス名とモニターの台数
             $names = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -notin 'ApplicationFrameHost', 'TextInputHost', 'explorer', 'SystemSettings' } |

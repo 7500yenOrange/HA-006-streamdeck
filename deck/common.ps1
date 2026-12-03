@@ -48,6 +48,9 @@ public static class DeckInput {
         int n;
         if (name.Length >= 2 && (name[0] == 'f' || name[0] == 'F') && int.TryParse(name.Substring(1), out n) && n >= 1 && n <= 24)
             return (ushort)(0x6F + n);
+        // 名前の無いキーは仮想キーコードで: "vk186" (記号キーや日本語入力のキーなど。マクロ記録で使う)
+        if (name.Length > 2 && name.StartsWith("vk", StringComparison.OrdinalIgnoreCase) && int.TryParse(name.Substring(2), out n) && n > 0 && n < 255)
+            return (ushort)n;
         throw new ArgumentException("unknown key: " + name);
     }
 
@@ -556,6 +559,181 @@ public static class DeckWin {
             return true;
         }, IntPtr.Zero);
         return res.ToArray();
+    }
+}
+
+// マクロ記録: エディタで「記録開始」してから押したキーを覚える (最大 60 秒・2000 件。メモリだけで、ファイルには書かない)
+//   自分 (Stream Deck) が送ったキーは記録しない
+public static class DeckRec {
+    delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, HookProc f, IntPtr mod, uint tid);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int c, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string n);
+    [StructLayout(LayoutKind.Sequential)] struct RMSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
+    [DllImport("user32.dll")] static extern int GetMessage(out RMSG m, IntPtr h, uint a, uint b);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint tid, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [StructLayout(LayoutKind.Sequential)] struct KBD { public uint vk, scan, flags, time; public IntPtr extra; }
+
+    static readonly object gate = new object();
+    static List<int[]> ev = new List<int[]>();   // [仮想キー, 1 = 押した / 0 = 離した, 記録開始からのミリ秒]
+    static HashSet<int> down = new HashSet<int>();
+    static HookProc keep;
+    static Thread th;
+    static uint tid;
+    static System.Diagnostics.Stopwatch sw;
+    static volatile int state;   // 0 = 停止, 1 = 開始待ち, 2 = 記録中
+    static int maxMs;
+    const int MaxEvents = 2000;
+
+    public static int State { get { return state; } }
+    public static int Count { get { lock (gate) return ev.Count; } }
+    static int delay;
+    // 開始待ちの残り (負の値) か、記録の残り (ミリ秒)
+    public static int Left {
+        get {
+            var s = sw; if (s == null) return 0;
+            long e = s.ElapsedMilliseconds;
+            return state == 1 ? -(int)Math.Max(1, delay - e) : state == 2 ? (int)Math.Max(0, maxMs - e) : 0;
+        }
+    }
+
+    public static void Start(int delayMs, int maxSec) {
+        Stop();
+        lock (gate) { ev.Clear(); down.Clear(); }
+        maxMs = Math.Max(1, Math.Min(60, maxSec)) * 1000;
+        delay = Math.Max(0, Math.Min(10000, delayMs));
+        sw = System.Diagnostics.Stopwatch.StartNew();
+        state = 1;
+        th = new Thread(Run);
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    static void Run() {
+        while (state == 1 && sw.ElapsedMilliseconds < delay) Thread.Sleep(50);   // アプリに切り替える時間
+        if (state != 1) return;
+        tid = GetCurrentThreadId();
+        keep = Hook;
+        IntPtr h = SetWindowsHookEx(13 /* WH_KEYBOARD_LL */, keep, GetModuleHandle(null), 0);
+        if (h == IntPtr.Zero) { state = 0; return; }
+        sw = System.Diagnostics.Stopwatch.StartNew();
+        state = 2;
+        var timer = new Timer(_ => { if (state == 2) { state = 0; PostThreadMessage(tid, 0x12 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero); } }, null, maxMs, Timeout.Infinite);
+        RMSG m;
+        while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+        timer.Dispose();
+        UnhookWindowsHookEx(h);
+        state = 0;
+    }
+
+    static IntPtr Hook(int code, IntPtr w, IntPtr l) {
+        if (code >= 0 && state == 2) {
+            var k = (KBD)Marshal.PtrToStructure(l, typeof(KBD));
+            int msg = w.ToInt32();
+            bool isDown = msg == 0x100 || msg == 0x104, isUp = msg == 0x101 || msg == 0x105;
+            if ((k.flags & 0x10) == 0 && (isDown || isUp)) {   // 0x10 = LLKHF_INJECTED (プログラムが送ったキー)
+                int vk = (int)k.vk;
+                lock (gate) {
+                    bool repeat = isDown && down.Contains(vk);   // 押しっぱなしの連打は 1 回に
+                    if (isDown) down.Add(vk); else down.Remove(vk);
+                    if (!repeat && ev.Count < MaxEvents) ev.Add(new[] { vk, isDown ? 1 : 0, (int)sw.ElapsedMilliseconds });
+                }
+            }
+        }
+        return CallNextHookEx(IntPtr.Zero, code, w, l);
+    }
+
+    public static void Stop() {
+        if (state == 2 && tid != 0) PostThreadMessage(tid, 0x12, IntPtr.Zero, IntPtr.Zero);
+        state = 0;
+        var t = th;
+        if (t != null && t != Thread.CurrentThread) t.Join(2000);
+        th = null;
+    }
+
+    // 記録した内容 (JSON の配列)
+    public static string Events() {
+        lock (gate) {
+            var sb = new System.Text.StringBuilder("[");
+            for (int i = 0; i < ev.Count; i++) { if (i > 0) sb.Append(','); sb.Append('[').Append(ev[i][0]).Append(',').Append(ev[i][1]).Append(',').Append(ev[i][2]).Append(']'); }
+            return sb.Append(']').ToString();
+        }
+    }
+
+    public static void Clear() { lock (gate) { ev.Clear(); down.Clear(); } }
+}
+
+// ライブ表示: GPU 使用率 (タスク マネージャーと同じ「3D」エンジンの値) とネットワーク速度
+public static class DeckStat {
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhOpenQuery(string src, IntPtr user, out IntPtr q);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhAddEnglishCounter(IntPtr q, string path, IntPtr user, out IntPtr c);
+    [DllImport("pdh.dll")] static extern int PdhCollectQueryData(IntPtr q);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhGetFormattedCounterArray(IntPtr c, uint fmt, ref uint size, out uint count, IntPtr buf);
+    [StructLayout(LayoutKind.Sequential)] struct VAL { public uint status; public double v; }
+    [StructLayout(LayoutKind.Sequential)] struct ITEM { public IntPtr name; public VAL value; }
+    static IntPtr q, c;
+    static bool tried;
+    static readonly object gate = new object();
+
+    // 0〜100 (まだ測れていない / 使えない時は -1)
+    public static int Gpu() {
+        lock (gate) {
+            if (!tried) {
+                tried = true;
+                if (PdhOpenQuery(null, IntPtr.Zero, out q) != 0) { q = IntPtr.Zero; return -1; }
+                if (PdhAddEnglishCounter(q, @"\GPU Engine(*engtype_3D)\Utilization Percentage", IntPtr.Zero, out c) != 0) { q = IntPtr.Zero; return -1; }
+                PdhCollectQueryData(q);
+                return -1;
+            }
+            if (q == IntPtr.Zero || PdhCollectQueryData(q) != 0) return -1;
+            uint size = 0, count;
+            PdhGetFormattedCounterArray(c, 0x8200 /* DOUBLE | NOCAP100 */, ref size, out count, IntPtr.Zero);
+            if (size == 0) return 0;
+            IntPtr buf = Marshal.AllocHGlobal((int)size);
+            try {
+                if (PdhGetFormattedCounterArray(c, 0x8200, ref size, out count, buf) != 0) return -1;
+                // プロセスごとの値を、GPU のエンジンごとに合計して一番忙しいエンジンの値にする
+                var sum = new Dictionary<string, double>();
+                int sz = Marshal.SizeOf(typeof(ITEM));
+                for (int k = 0; k < count; k++) {
+                    var it = (ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + (long)k * sz), typeof(ITEM));
+                    if (it.value.status > 1) continue;
+                    string n = Marshal.PtrToStringUni(it.name) ?? "";
+                    int i = n.IndexOf("luid_"), j = n.IndexOf("_engtype");
+                    string key = (i >= 0 && j > i) ? n.Substring(i, j - i) : n;
+                    double s; sum.TryGetValue(key, out s); sum[key] = s + it.value.v;
+                }
+                double mx = 0; foreach (var v in sum.Values) mx = Math.Max(mx, v);
+                return (int)Math.Round(Math.Max(0, Math.Min(100, mx)));
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+    }
+
+    static long lastRx = -1, lastTx;
+    static System.Diagnostics.Stopwatch netSw;
+    // 受信・送信 (バイト/秒)。初回は 0
+    public static long[] Net() {
+        long rx = 0, tx = 0;
+        foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()) {
+            if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+            var t = ni.NetworkInterfaceType;
+            if (t == System.Net.NetworkInformation.NetworkInterfaceType.Loopback || t == System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+            string d = ni.Description ?? "";
+            if (d.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0 || d.IndexOf("Loopback", StringComparison.OrdinalIgnoreCase) >= 0) continue;   // WSL などの仮想アダプターは数えない (二重になる)
+            try { var s = ni.GetIPStatistics(); rx += s.BytesReceived; tx += s.BytesSent; } catch { }
+        }
+        lock (gate) {
+            long[] res = new long[] { 0, 0 };
+            if (lastRx >= 0 && netSw != null) {
+                double sec = netSw.Elapsed.TotalSeconds;
+                if (sec > 0.2) { res[0] = (long)(Math.Max(0, rx - lastRx) / sec); res[1] = (long)(Math.Max(0, tx - lastTx) / sec); }
+            }
+            lastRx = rx; lastTx = tx;
+            netSw = System.Diagnostics.Stopwatch.StartNew();
+            return res;
+        }
     }
 }
 

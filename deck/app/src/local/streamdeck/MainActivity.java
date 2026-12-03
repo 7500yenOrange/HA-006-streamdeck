@@ -1191,6 +1191,20 @@ public class MainActivity extends Activity {
 
         String ellipsize(String s, int n) { return s.length() <= n ? s : s.substring(0, n - 1) + "…"; }
 
+        // バイト/秒 → "850 KB/s" / "12.3 MB/s"
+        String fmtRate(long b) {
+            if (b < 1000 * 1024) return Math.round(b / 1024.0) + " KB/s";
+            double mb = b / 1048576.0;
+            return (mb < 100 ? String.format("%.1f", mb) : String.valueOf(Math.round(mb))) + " MB/s";
+        }
+
+        // バイト → "198 GB" / "45.2 GB" / "3.5 TB"
+        String fmtSize(double b) {
+            double gb = b / 1073741824.0;
+            if (gb >= 1000) return String.format("%.1f TB", gb / 1024);
+            return (gb < 100 ? String.format("%.1f", gb) : String.valueOf(Math.round(gb))) + " GB";
+        }
+
         void drawLive(Canvas cv, String kind, JSONObject f, String label, float m) {
             Calendar c = Calendar.getInstance(TimeZone.getTimeZone("GMT"));
             c.setTimeInMillis(System.currentTimeMillis() + liveOffset + tzMin * 60000L);
@@ -1204,9 +1218,25 @@ public class MainActivity extends Activity {
             } else if (kind.equals("date")) {
                 main = mon + "/" + day;
                 if (sub.isEmpty()) sub = wd + "曜日";
-            } else if (kind.equals("cpu") || kind.equals("mem")) {
-                if (live != null && live.has(kind)) { int v = live.optInt(kind); main = v + "%"; frac = v / 100f; }
-                if (sub.isEmpty()) sub = kind.equals("cpu") ? "CPU" : "メモリ";
+            } else if (kind.equals("cpu") || kind.equals("mem") || kind.equals("gpu")) {
+                if (live != null && live.optInt(kind, -1) >= 0) { int v = live.optInt(kind); main = v + "%"; frac = v / 100f; }
+                if (sub.isEmpty()) sub = kind.equals("cpu") ? "CPU" : kind.equals("gpu") ? "GPU" : "メモリ";
+            } else if (kind.equals("net")) {
+                // ネットワーク速度: ↓ 受信 / ↑ 送信
+                JSONArray n = live == null ? null : live.optJSONArray("net");
+                if (n != null && n.length() >= 2) main = "↓ " + fmtRate(n.optLong(0)) + "\n↑ " + fmtRate(n.optLong(1));
+                if (sub.isEmpty()) sub = "ネット";
+            } else if (kind.equals("disk")) {
+                // ドライブの空き容量 (バー = 使っている割合)
+                String drv = f.optString("liveDrive", "C");
+                JSONObject d = live == null ? null : live.optJSONObject("disk");
+                JSONArray x = d == null ? null : d.optJSONArray(drv);
+                if (x != null && x.length() >= 2 && x.optDouble(1) > 0) {
+                    double free = x.optDouble(0), total = x.optDouble(1);
+                    main = fmtSize(free);
+                    frac = (float) Math.max(0, Math.min(1, 1 - free / total));
+                } else if (d != null) main = "なし";
+                if (sub.isEmpty()) sub = drv + ": の空き";
             } else if (kind.equals("weather")) {
                 JSONObject w = live == null ? null : live.optJSONObject("w");
                 JSONObject x = w == null ? null : w.optJSONObject(f.optString("liveKey"));
@@ -1222,7 +1252,7 @@ public class MainActivity extends Activity {
             float cx = r.centerX();
             p.setTextAlign(Paint.Align.CENTER);
             p.setFakeBoldText(true);
-            p.setTextSize(fit(main, r.width() * 0.88f, r.height() * 0.34f));
+            p.setTextSize(fit(main, r.width() * 0.88f, r.height() * (main.indexOf('\n') >= 0 ? 0.2f : 0.34f)));
             drawLines(cv, main, cx, r.top + r.height() * 0.42f);
             p.setFakeBoldText(false);
             int tc = p.getColor();
