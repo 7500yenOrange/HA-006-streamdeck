@@ -187,6 +187,10 @@ function Invoke-EditorRequest($ctx) {
             if ($f) { Send-Bytes $ctx ([IO.File]::ReadAllBytes($f)) 'image/png' 200 'max-age=3600' }
             else { $ctx.Response.StatusCode = 404 }
         }
+        'GET /api/yt/state' {
+            # 確認用: 拡張機能から最後に届いた YouTube の状態
+            Send-Text $ctx $(if ($Shared.YtJson) { $Shared.YtJson } else { '{}' })
+        }
         'GET /api/sounds' { Send-Text $ctx (ConvertTo-Json -InputObject (Get-DeckSounds) -Compress) }
         'POST /api/sound' {
             # 自分の効果音を追加 (deck\sounds に保存)

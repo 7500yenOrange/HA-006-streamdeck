@@ -4,14 +4,38 @@
   const gen = (window.__haDeckYtGen = (window.__haDeckYtGen || 0) + 1);
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const textOf = (el) => (el ? clean(el.getAttribute("title") || el.textContent) : "");
-  const currentId = () => new URLSearchParams(location.search).get("v");
+  const urlId = (u) => { try { return new URL(u, location.href).searchParams.get("v"); } catch { return null; } };
+  // YouTube Music の再生キュー (ページ本体のデータ)。background.js 経由で 2.5 秒ごとに取り直す
+  let musicQ = { items: [], cur: null };
+  let musicQAt = 0;
+  function refreshMusicQueue() {
+    if (Date.now() - musicQAt < 2500) return;
+    musicQAt = Date.now();
+    try {
+      chrome.runtime.sendMessage({ type: "ytmQueue" }, (r) => {
+        void chrome.runtime.lastError;
+        if (r && Array.isArray(r.items)) musicQ = r;
+      });
+    } catch { /* ignore */ }
+  }
+  // 再生中の動画 ID: URL → (YouTube Music) プレーヤーの再生中の曲 → キューで選択中の曲 → プレーヤー内のリンク
+  const currentId = () => {
+    const v = new URLSearchParams(location.search).get("v");
+    if (v || !isMusic) return v;
+    refreshMusicQueue();
+    if (musicQ.cur && !document.querySelector(".ad-showing")) return musicQ.cur;
+    const sel = musicQ.items.find((it) => it.sel);
+    if (sel && sel.id) return sel.id;
+    const link = document.querySelector(".ytp-title-link");
+    return link && !document.querySelector(".ad-showing") ? urlId(link.href) : null;
+  };
   const video = () => document.querySelector("video.html5-main-video") || document.querySelector("video");
   const idOf = (a) => {
     try { return new URL(a.href, location.href).searchParams.get("v"); } catch { return null; }
   };
   const visible = (el) => !!el && el.offsetParent !== null;
   // YouTube Music (music.youtube.com) は画面の作りが違うので一部を切り替える
-  const isMusic = location.hostname === "music.youtube.com";
+  var isMusic = location.hostname === "music.youtube.com";
   const musicBar = () => document.querySelector("ytmusic-player-bar");
   const queueItems = () => [...document.querySelectorAll("ytmusic-player-queue-item")];
   const queueId = (it) => { const m = (it.querySelector("img")?.src || "").match(/\/vi\/([\w-]{6,20})\//); return m ? m[1] : null; };
@@ -38,11 +62,12 @@
       out.push({ id, title: title.slice(0, 120), channel: (channel || "").slice(0, 60) });
     };
     if (isMusic) {
-      // YouTube Music: 再生キューの、今の曲より後ろ
-      const items = queueItems();
-      const cur = items.findIndex((it) => it.hasAttribute("selected"));
+      // YouTube Music: 再生キューの、今の曲より後ろ (ページ本体のデータを拡張機能経由で読む。前回の結果を使う)
+      refreshMusicQueue();
+      const items = musicQ.items;
+      const cur = items.findIndex((it) => it.sel);
       for (const it of items.slice(cur + 1)) {
-        add(queueId(it), textOf(it.querySelector(".song-title")), firstByline(textOf(it.querySelector(".byline"))));
+        add(it.id, clean(it.title), firstByline(it.by));
         if (out.length >= 30) break;
       }
       cands = out;
@@ -103,6 +128,8 @@
       muted: v ? v.muted : false,
       ad: !!document.querySelector(".ad-showing"),
       cands: candidates(),
+      // 確認用 (うまく動かない時にサーバーの /api/yt/state で見る)
+      dbg: isMusic ? { path: location.pathname, q: queueItems().length, qData: musicQ.items.length, qIds: musicQ.items.filter((x) => x.id).length, cur: musicQ.cur } : undefined,
       feed,
     };
   }
@@ -110,7 +137,8 @@
   function openVideo(id) {
     if (isMusic) {
       // YouTube Music: 再生キューにあればその曲の再生ボタン、無ければその曲のページへ
-      const it = queueItems().find((x) => queueId(x) === id);
+      const k = musicQ.items.findIndex((x) => x.id === id);   // キューのデータと画面の並びは同じ
+      const it = k >= 0 ? queueItems()[k] : queueItems().find((x) => queueId(x) === id);
       const btn = it && (it.querySelector("ytmusic-play-button-renderer") || it.querySelector(".song-title"));
       if (btn) btn.click();
       else location.href = "/watch?v=" + id;
