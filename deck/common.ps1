@@ -330,6 +330,39 @@ public static class DeckObs {
     }
 }
 
+// 効果音 (MP3 / WAV)。Windows 標準の MCI で再生するので追加のソフトは不要。最大 8 つまで重ねて鳴らせる
+public static class DeckSound {
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+    static extern int mciSendString(string cmd, System.Text.StringBuilder ret, int len, IntPtr cb);
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+    static extern bool mciGetErrorString(int err, System.Text.StringBuilder buf, int len);
+    static int n;
+    static readonly object lk = new object();
+
+    static void Mci(string cmd) {
+        int r = mciSendString(cmd, null, 0, IntPtr.Zero);
+        if (r != 0) {
+            var sb = new System.Text.StringBuilder(256);
+            mciGetErrorString(r, sb, sb.Capacity);
+            throw new InvalidOperationException(sb.ToString());
+        }
+    }
+
+    public static void Play(string path, int volume) {
+        lock (lk) {
+            string a = "deck" + (n++ % 8);
+            mciSendString("close " + a, null, 0, IntPtr.Zero);
+            Mci("open \"" + path + "\" type mpegvideo alias " + a);
+            mciSendString("setaudio " + a + " volume to " + Math.Max(0, Math.Min(1000, volume * 10)), null, 0, IntPtr.Zero);
+            Mci("play " + a);
+        }
+    }
+
+    public static void StopAll() {
+        lock (lk) { for (int i = 0; i < 8; i++) mciSendString("close deck" + i, null, 0, IntPtr.Zero); }
+    }
+}
+
 // CPU / メモリ使用率 (ライブ表示用。言語に左右されないよう Win32 API で直接読む)
 public static class DeckSys {
     [StructLayout(LayoutKind.Sequential)] struct FILETIME { public uint lo; public uint hi; }
@@ -484,6 +517,50 @@ function Save-DeckImage([byte[]]$bytes, [string]$name) {
     return "icons/$file"
 }
 
+# ---------------- 効果音 (deck\sounds と Windows 標準の音) ----------------
+# "sounds/xxx.mp3" = 自分で追加した音、"win:tada.wav" = C:\Windows\Media の音
+function Resolve-DeckSound([string]$ref) {
+    if ($ref -match '^win:([^\\/:*?"<>|]+\.wav)$') {
+        $f = Join-Path $env:SystemRoot "Media\$($Matches[1])"
+    } elseif ($ref -match '^sounds/[^/\\:*?"<>|]+\.(mp3|wav|wma|m4a)$') {
+        $dir = if ($Here) { $Here } else { $Dir }
+        $f = Join-Path $dir ($ref -replace '/', '\')
+    } else { return $null }
+    if (Test-Path -LiteralPath $f) { return $f }
+    return $null
+}
+
+function Get-DeckSounds {
+    $dir = if ($Here) { $Here } else { $Dir }
+    $mine = @(Get-ChildItem (Join-Path $dir 'sounds') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(mp3|wav|wma|m4a)$' } | Sort-Object Name | ForEach-Object { "sounds/$($_.Name)" })
+    $win = @(Get-ChildItem (Join-Path $env:SystemRoot 'Media') -Filter *.wav -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { "win:$($_.Name)" })
+    return @{ mine = $mine; windows = $win }
+}
+
+function Save-DeckSound([byte[]]$bytes, [string]$name) {
+    $ext = [IO.Path]::GetExtension($name).ToLower()
+    if ($ext -notin '.mp3', '.wav', '.wma', '.m4a') { throw 'MP3 / WAV / WMA / M4A のみ' }
+    $dir = if ($Here) { $Here } else { $Dir }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').Substring(0, 8).ToLower()
+    $base = ([IO.Path]::GetFileNameWithoutExtension($name) -replace '[\\/:*?"<>|\s]+', '_').Trim('_.')
+    if (-not $base) { $base = 'sound' }
+    if ($base.Length -gt 30) { $base = $base.Substring(0, 30) }
+    $folder = Join-Path $dir 'sounds'
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $file = "$base-$hash$ext"
+    $dest = Join-Path $folder $file
+    if (-not (Test-Path -LiteralPath $dest)) { [IO.File]::WriteAllBytes($dest, $bytes) }
+    return "sounds/$file"
+}
+
+function Invoke-DeckSound([string]$ref, $volume) {
+    $f = Resolve-DeckSound $ref
+    if (-not $f) { throw "音が見つかりません: $ref" }
+    $v = if ($null -eq $volume -or "$volume" -eq '') { 100 } else { [int]$volume }
+    [DeckSound]::Play($f, $v)
+}
+
 # ---------------- プロファイル (配置セット) ----------------
 # 「メイン」= deck.json、ほかは profiles\<名前>.json。端末に表示中の名前は active-profile.txt に保存
 $script:MainProfile = 'メイン'
@@ -602,6 +679,12 @@ function Invoke-DeckAction($a) {
             Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
         }
         'none' { }   # 何もしない (ライブ表示だけのボタンなど)
+        'sound' {
+            # 効果音: file = "sounds/..." か "win:..."、volume 0〜100、stop = 鳴っている音を全部止める
+            if ($a.stop) { [DeckSound]::StopAll() }
+            else { Invoke-DeckSound ([string]$a.file) $a.volume }
+        }
+        'timer' { }   # タイマーは端末が数える (終わった時は TIMER で音を鳴らす)
         'profile' { throw 'プロファイルの切り替えは、複数の手順の中では使えません' }   # 通常はサーバーが直接処理する
         'obs' {
             # OBS: op = stream (配信) / record (録画) / pause (録画の一時停止) / scene (シーン切替) / mute (音声のミュート)

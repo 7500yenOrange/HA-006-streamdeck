@@ -187,6 +187,26 @@ function Invoke-EditorRequest($ctx) {
             if ($f) { Send-Bytes $ctx ([IO.File]::ReadAllBytes($f)) 'image/png' 200 'max-age=3600' }
             else { $ctx.Response.StatusCode = 404 }
         }
+        'GET /api/sounds' { Send-Text $ctx (ConvertTo-Json -InputObject (Get-DeckSounds) -Compress) }
+        'POST /api/sound' {
+            # 自分の効果音を追加 (deck\sounds に保存)
+            if (-not (Test-EditorRequest $ctx)) { return }
+            if ($req.ContentLength64 -gt 20MB) { Send-Error $ctx '音声ファイルが大きすぎます (20MB まで)'; return }
+            $ms = New-Object IO.MemoryStream
+            $req.InputStream.CopyTo($ms)
+            try { $path = Save-DeckSound $ms.ToArray() ([string](Get-Query $ctx 'name')) }
+            catch { Send-Error $ctx "追加できませんでした: $($_.Exception.Message)"; return }
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ path = $path } -Compress)
+        }
+        'POST /api/sound/play' {
+            # エディタの「▶ 試聴」/「■ 止める」
+            if (-not (Test-EditorRequest $ctx)) { return }
+            try {
+                if (Get-Query $ctx 'stop') { [DeckSound]::StopAll() }
+                else { Invoke-DeckSound ([string](Get-Query $ctx 'file')) (Get-Query $ctx 'volume') }
+                Send-Text $ctx '{"ok":true}'
+            } catch { Send-Error $ctx $_.Exception.Message }
+        }
         'GET /api/obs' {
             # OBS の接続状態・シーン・音声の一覧 (エディタの候補用。サーバーと同じプロセスの接続を見る)
             if ('DeckObs' -as [type]) { Send-Text $ctx ([DeckObs]::StatusJson()) } else { Send-Text $ctx '{"connected":false}' }

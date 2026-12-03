@@ -205,6 +205,16 @@ function Invoke-DeckLine([string]$line, $writer) {
     switch ($parts[0]) {
         'PING' { Send-Line $writer 'PONG' }
         'HELLO' { Write-Host "[接続] $($line.Substring(6))" -ForegroundColor Green }
+        'TIMER' {
+            # 端末のタイマーが 0 になった → PC で終了の音を鳴らす
+            $p = [int]$parts[1]; $b = [int]$parts[2]
+            $btn = $null
+            try { $btn = @(@($script:Cfg.Obj.pages)[$p].buttons)[$b] } catch { }
+            $a = if ($btn) { $btn.action } else { $null }
+            $snd = if ($a -and $a.sound) { [string]$a.sound } else { 'win:Alarm01.wav' }
+            Write-Host "[タイマー] $(if ($btn) { $btn.label }) 終了" -ForegroundColor Magenta
+            try { Invoke-DeckSound $snd $(if ($a) { $a.volume }) } catch { Write-Warning "タイマーの音: $($_.Exception.Message)" }
+        }
         'YT' {
             # 端末の YouTube ページからの操作 → 拡張機能が次に問い合わせた時に渡す
             $c = $line.Substring(3)

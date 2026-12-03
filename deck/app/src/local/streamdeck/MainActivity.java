@@ -510,6 +510,7 @@ public class MainActivity extends Activity {
                 }
 
                 p.setColor(parseColor(str(b, t, "textColor"), Color.WHITE));
+                if (isTimer(b)) { drawTimer(cv, i, b, str(b, t, "label"), m, rad); continue; }
                 String liveKind = str(b, t, "live");
                 if (liveKind != null && !liveKind.isEmpty()) {
                     drawLive(cv, liveKind, t != null && t.has("live") ? t : b, str(b, t, "label"), m);
@@ -627,6 +628,92 @@ public class MainActivity extends Activity {
             p.setColor(autoActive ? 0xFF67E8F9 : 0xFF94A3B8);
             p.setTextSize(fit(hint, r.width() * 0.9f, r.height() * 0.11f));
             drawLines(cv, hint, cx, r.top + r.height() * 0.82f);
+        }
+
+        // ================= タイマー ("action": { "type": "timer", "sec": 180, "sound": ... }) =================
+        class TimerSt { long remaining, endAt; boolean running, done; }
+        final HashMap<String, TimerSt> timers = new HashMap<String, TimerSt>();
+
+        boolean isTimer(JSONObject b) {
+            JSONObject a = b == null ? null : b.optJSONObject("action");
+            return a != null && "timer".equals(a.optString("type"));
+        }
+
+        long timerTotal(JSONObject b) { return Math.max(1, b.optJSONObject("action").optInt("sec", 180)) * 1000L; }
+
+        TimerSt timerOf(int pg, int i, JSONObject b) {
+            String k = stateKey(pg, i);
+            TimerSt t = timers.get(k);
+            if (t == null) { t = new TimerSt(); t.remaining = timerTotal(b); timers.put(k, t); }
+            return t;
+        }
+
+        void handleTimer(int i, JSONObject b, boolean reset) {
+            TimerSt t = timerOf(page, i, b);
+            long now = SystemClock.uptimeMillis();
+            if (reset || t.done) { t.running = false; t.done = false; t.remaining = timerTotal(b); }
+            else if (t.running) { t.remaining = Math.max(0, t.endAt - now); t.running = false; }
+            else { t.endAt = now + t.remaining; t.running = true; ui.removeCallbacks(timerTick); ui.post(timerTick); }
+            invalidate();
+        }
+
+        // 動いているタイマーを 0.25 秒ごとに確認 (表示していないページのタイマーも数える)
+        final Runnable timerTick = new Runnable() {
+            public void run() {
+                long now = SystemClock.uptimeMillis();
+                boolean any = false;
+                for (Map.Entry<String, TimerSt> e : timers.entrySet()) {
+                    TimerSt t = e.getValue();
+                    if (!t.running) continue;
+                    if (now >= t.endAt) { t.running = false; t.done = true; t.remaining = 0; timerDone(e.getKey()); }
+                    else any = true;
+                }
+                invalidate();
+                if (any) ui.postDelayed(this, 250);
+            }
+        };
+
+        void timerDone(String key) {
+            wake();
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            // 今のプロファイルのタイマーなら PC で終了の音を鳴らす
+            int slash = key.lastIndexOf('/');
+            String prefix = slash < 0 ? "" : key.substring(0, slash + 1);
+            if (!prefix.equals(stateKey(0, 0).replace("0:0", ""))) return;
+            String[] pi = key.substring(slash + 1).split(":");
+            if (out != null) send("TIMER " + pi[0] + " " + pi[1]);
+        }
+
+        void drawTimer(Canvas cv, int i, JSONObject b, String label, float m, float rad) {
+            if (label == null) label = "";
+            TimerSt t = timerOf(page, i, b);
+            long now = SystemClock.uptimeMillis(), total = timerTotal(b);
+            long rem = t.running ? Math.max(0, t.endAt - now) : t.remaining;
+            if (t.done) {
+                // 終了: 赤く点滅
+                if ((now / 500) % 2 == 0) { p.setStyle(Paint.Style.FILL); p.setColor(0xFFDC2626); cv.drawRoundRect(r, rad, rad, p); }
+                postInvalidateDelayed(500);
+            }
+            long s = (rem + 999) / 1000;
+            String main = s >= 3600 ? String.format("%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60) : String.format("%d:%02d", s / 60, s % 60);
+            String sub = t.done ? "終了（タップで戻す）" : t.running ? (label.isEmpty() ? "タイマー" : label)
+                    : rem < total ? "一時停止中" : (label.isEmpty() ? "タップで開始" : label);
+            float cx = r.centerX();
+            p.setStyle(Paint.Style.FILL);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setColor(t.running || t.done ? Color.WHITE : 0xFFD1D5DB);
+            p.setFakeBoldText(true);
+            p.setTextSize(fit(main, r.width() * 0.88f, r.height() * 0.34f));
+            drawLines(cv, main, cx, r.top + r.height() * 0.42f);
+            p.setFakeBoldText(false);
+            p.setTextSize(fit(sub, r.width() * 0.9f, r.height() * 0.14f));
+            drawLines(cv, sub, cx, r.top + r.height() * 0.70f);
+            // 残りのバー
+            float bx0 = r.left + m * 0.12f, bx1 = r.right - m * 0.12f, by = r.bottom - m * 0.13f, bh = m * 0.045f;
+            p.setColor(0x55FFFFFF);
+            cv.drawRoundRect(new RectF(bx0, by, bx1, by + bh), bh / 2, bh / 2, p);
+            p.setColor(t.running ? 0xFF4ADE80 : 0xFF9CA3AF);
+            cv.drawRoundRect(new RectF(bx0, by, bx0 + (bx1 - bx0) * Math.max(0.02f, (float) rem / total), by + bh), bh / 2, bh / 2, p);
         }
 
         // ================= ライブ表示 (時計 / 日付 / CPU / メモリ / 天気) =================
@@ -1099,7 +1186,7 @@ public class MainActivity extends Activity {
                     holdFired = false;
                     removeCallbacks(holdRun);
                     JSONObject hb = isNav ? null : buttons().optJSONObject(c);
-                    if (hb != null && hb.optJSONObject("hold") != null) { holdCell = c; postDelayed(holdRun, 500); }
+                    if (hb != null && (hb.optJSONObject("hold") != null || isTimer(hb))) { holdCell = c; postDelayed(holdRun, 500); }   // タイマーは長押しでリセット
                     invalidate();
                     return true;
                 }
@@ -1182,6 +1269,11 @@ public class MainActivity extends Activity {
         void trigger(int i, String kind) {
             JSONObject b = buttons().optJSONObject(i);
             if (b == null) return;
+            // タイマー: タップ = 開始 / 一時停止、長押し = リセット (端末だけで数える)
+            if (isTimer(b) && (kind.equals("tap") || (kind.equals("hold") && b.optJSONObject("hold") == null))) {
+                handleTimer(i, b, kind.equals("hold"));
+                return;
+            }
             JSONObject a = kind.equals("tap") ? b.optJSONObject("action") : b.optJSONObject(kind);
             if (a == null || "none".equals(a.optString("type"))) return;   // 何もしない
             if ("page".equals(a.optString("type"))) {

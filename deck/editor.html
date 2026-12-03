@@ -201,6 +201,10 @@ const PRESETS = [
   { label: "定型文", icon: "✏", color: "#be185d", action: { type: "text", text: "お疲れさまです！" } },
   { label: "Webサイト", icon: "🌐", color: "#0e7490", action: { type: "url", url: "https://www.google.com" } },
   { label: "ショートカット", icon: "⌨", color: "#2b2f3a", action: { type: "keys", keys: "ctrl+shift+m" } },
+  { label: "", icon: "⏱", color: "#1e3a8a", action: { type: "timer", sec: 180 }, _name: "タイマー 3 分" },
+  { label: "", icon: "⏱", color: "#1e3a8a", action: { type: "timer", sec: 300 }, _name: "タイマー 5 分" },
+  { label: "効果音", icon: "🔔", color: "#7c2d12", action: { type: "sound", file: "win:tada.wav" } },
+  { label: "音を止める", icon: "⏹", color: "#374151", action: { type: "sound", stop: true } },
   { label: "", icon: "🕒", live: "clock", color: "#111827", action: { type: "none" } },
   { label: "", icon: "📅", live: "date", color: "#111827", action: { type: "none" } },
   { label: "", icon: "📈", live: "cpu", color: "#1f2937", action: { type: "app", name: "タスク マネージャー" } },
@@ -210,10 +214,38 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", profile: "プロファイル切り替え", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
-const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", obs: "OBS", powershell: "PowerShell" };
-const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, obs: { op: "record" }, powershell: { command: "" } };
+const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", obs: "OBS", powershell: "PowerShell" };
+const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, obs: { op: "record" }, powershell: { command: "" } };
+
+// ---- 効果音 / タイマー ----
+let sounds = { mine: [], windows: [] };
+async function loadSounds() { try { sounds = await (await fetch("/api/sounds")).json(); sounds.mine = sounds.mine || []; sounds.windows = sounds.windows || []; } catch { } }
+const soundName = f => !f ? "" : f.startsWith("win:") ? f.slice(4).replace(/\.wav$/i, "") + "（Windows）" : f.replace(/^sounds\//, "").replace(/-[0-9a-f]{8}(\.\w+)$/, "$1");
+function soundOptions(cur, emptyLabel) {
+  const opt = f => `<option value="${esc(f)}" ${f === cur ? "selected" : ""}>${esc(soundName(f))}</option>`;
+  return (emptyLabel != null ? `<option value="" ${!cur ? "selected" : ""}>${esc(emptyLabel)}</option>` : "") +
+    (sounds.mine.length ? `<optgroup label="追加した音">${sounds.mine.map(opt).join("")}</optgroup>` : "") +
+    `<optgroup label="Windows の音">${sounds.windows.map(opt).join("")}</optgroup>`;
+}
+async function testSound(file, volume) {
+  try { await post(`/api/sound/play?file=${encodeURIComponent(file || "win:Alarm01.wav")}&volume=${volume ?? 100}`, ""); } catch (e) { alert(e.message); }
+}
+async function stopSound() { try { await post("/api/sound/play?stop=1", ""); } catch { } }
+async function addSoundFile() {
+  return new Promise(res => {
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = ".mp3,.wav,.wma,.m4a";
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return res(null);
+      try { const j = await post("/api/sound?name=" + encodeURIComponent(f.name), f); await loadSounds(); res(j.path); }
+      catch (e) { alert("追加できませんでした: " + e.message); res(null); }
+    };
+    inp.click();
+  });
+}
+const fmtSec = s => s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 // ---- OBS ----
 let obs = { connected: false, scenes: [], inputs: [] };
@@ -475,6 +507,7 @@ async function load() {
   $("status").textContent = "保存済み";
   renderAll();
   await loadObs();
+  await loadSounds();
   apps = await (await fetch("/api/apps")).json();
   renderPalette();
   renderPageApps();
@@ -604,7 +637,10 @@ function renderGrid() {
       } else if (f.image) h += `<img src="${imageUrl(f.image)}" onerror="this.remove()">`;
       const marks = (b.double ? "2× " : "") + (b.hold ? "長" : "");
       if (marks) h += `<div class="klg" title="2回タップ / 長押しの動作あり">${marks.trim()}</div>`;
-      if (f.live) {
+      if (b.action && b.action.type === "timer") {
+        // タイマーの見本 (端末では数える)
+        h += `<div class="live-main">${fmtSec(b.action.sec ?? 180)}</div><div class="lbl">${esc(f.label || "タップで開始")}</div><div class="live-bar"><span style="width:100%;background:#9ca3af"></span></div>`;
+      } else if (f.live) {
         // ライブ表示の見本 (端末では実際の値)
         const s = liveSample(f.live, b);
         h += `<div class="live-main">${esc(s.main)}</div><div class="lbl">${esc(f.label || s.sub)}</div>`;
@@ -770,7 +806,7 @@ function renderPalette() {
   box.innerHTML = "";
   const list = palMode === "apps"
     ? apps.filter(a => !q || a.name.toLowerCase().includes(q)).map(a => ({ make: appButton(a), img: a.name, name: a.name }))
-    : [...PRESETS, ...profiles.filter(p => p !== profile).map(p => ({ label: p, icon: "🗂", color: "#4c1d95", action: { type: "profile", name: p } })), ...obsPresets()].map(p => ({ p, name: ((p.action.type === "obs" ? "OBS: " : "") + (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : ""))).replace(/\n/g, " ") }))
+    : [...PRESETS, ...profiles.filter(p => p !== profile).map(p => ({ label: p, icon: "🗂", color: "#4c1d95", action: { type: "profile", name: p } })), ...obsPresets()].map(p0 => { const { _name, ...p } = p0; return { p, name: (_name || ((p.action.type === "obs" ? "OBS: " : "") + (p.label || (p.live ? "ライブ: " + LIVE_KINDS[p.live] : "")))).replace(/\n/g, " ") }; })
         .filter(({ p, name }) => !q || name.toLowerCase().includes(q) || (p.action.keys || "").includes(q))
         .map(({ p, name }) => ({ make: p, em: p.icon || "⌨", name }));
   for (const it of list.slice(0, 400)) {
@@ -837,6 +873,21 @@ function actionHtml(a) {
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
+    case "sound": act = `<label class="row" style="margin-bottom:8px"><input type="checkbox" data-a="stop" ${a.stop ? "checked" : ""}> 鳴っている音を全部止める（■ 止めるボタン）</label>` +
+      (a.stop ? "" : field("音", `<div class="row"><select data-a="file">${soundOptions(a.file || "win:tada.wav")}</select><button class="btn" type="button" id="sndAdd" title="MP3 / WAV を追加">＋</button></div>`) +
+        field(`音量 ${a.volume ?? 100}%`, `<div class="row"><input type="range" min="5" max="100" step="5" data-a="volume" value="${a.volume ?? 100}" style="flex:1"><button class="btn" type="button" id="sndTest">▶ 試聴</button><button class="btn" type="button" id="sndStop">■</button></div>`) +
+        `<div class="keyhelp">PC のスピーカーから鳴ります。「＋」で自分の MP3 / WAV を追加できます。</div>`);
+      if (!a.stop && !a.file) a.file = "win:tada.wav";
+      break;
+    case "timer": {
+      const sec = a.sec ?? 180;
+      act = field("時間", `<div class="row"><input type="number" id="tMin" min="0" max="999" value="${Math.floor(sec / 60)}" style="width:80px"> 分 <input type="number" id="tSec" min="0" max="59" value="${sec % 60}" style="width:70px"> 秒</div>`) +
+        field("終わった時の音", `<div class="row"><select data-a="sound">${soundOptions(a.sound || "", "アラーム（Windows の Alarm01）")}</select><button class="btn" type="button" id="sndAdd" title="MP3 / WAV を追加">＋</button><button class="btn" type="button" id="sndTest">▶</button><button class="btn" type="button" id="sndStop">■</button></div>`) +
+        field(`音量 ${a.volume ?? 100}%`, `<input type="range" min="5" max="100" step="5" data-a="volume" value="${a.volume ?? 100}" style="width:100%">`) +
+        `<div class="keyhelp">端末のボタンで数えます。タップ = 開始 / 一時停止、長押し = リセット。0 になると赤く点滅し、PC で音が鳴ります。</div>`;
+      if (a.sec == null) a.sec = 180;
+      break;
+    }
     case "profile": act = field("切り替え先のプロファイル", `<select data-a="name">${profiles.map(p => `<option ${p === a.name ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>`) +
       `<div class="keyhelp">押すと端末の配置がそのプロファイルに切り替わります（最初のページから表示）。戻るボタンは、切り替え先のプロファイルにも置いてください。</div>`;
       if (!a.name) a.name = profiles[0];
@@ -862,11 +913,15 @@ const KIND_NAME = { tap: "タップ", double: "2回タップ", hold: "長押し"
 
 // actionHtml で描いた動作の入力欄に処理をつなぐ。setNew は種類を変えた時に新しい動作を保存する
 function bindAction(box, a, setNew, face) {
-  box.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = () => {
+  box.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = (e) => {
     const k = el.dataset.a;
     a[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     if (["args", "target", "launch"].includes(k) && !a[k]) delete a[k];
     if (k === "op" && el.tagName === "SELECT") { markDirty(); renderGrid(); renderInspector(); return; }   // OBS: シーン名などの欄を出し入れ
+    if (k === "volume") a.volume = Number(el.value);
+    if (k === "stop") { if (!el.checked) delete a.stop; markDirty(); renderInspector(); return; }
+    if (k === "sound" && !el.value) delete a.sound;
+    if (k === "volume" && e && e.type === "change") { renderInspector(); return; }   // 音量の表示を更新
     markDirty(); renderGrid();
   });
   const br = $("browse");
@@ -877,6 +932,22 @@ function bindAction(box, a, setNew, face) {
     markDirty(); renderGrid(); renderInspector();
   };
   if (a.type === "multi") bindSteps(box, a);
+  // 効果音 / タイマー
+  const sAdd = $("sndAdd");
+  if (sAdd) sAdd.onclick = async () => {
+    const p = await addSoundFile(); if (!p) return;
+    if (a.type === "timer") a.sound = p; else a.file = p;
+    markDirty(); renderInspector();
+  };
+  const sTest = $("sndTest");
+  if (sTest) sTest.onclick = () => testSound(a.type === "timer" ? (a.sound || "win:Alarm01.wav") : a.file, a.volume);
+  const sStop = $("sndStop");
+  if (sStop) sStop.onclick = stopSound;
+  const tm = $("tMin"), ts = $("tSec");
+  if (tm) tm.oninput = ts.oninput = () => {
+    a.sec = Math.max(1, (Math.max(0, +tm.value || 0)) * 60 + Math.min(59, Math.max(0, +ts.value || 0)));
+    markDirty(); renderGrid();
+  };
   const at = $("atype");
   if (at) at.onchange = e => {
     const na = { type: e.target.value }; if (na.type === "multi") na.actions = [];
