@@ -374,8 +374,8 @@ const PRESETS = [
 ];
 const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", audiodev: "オーディオの出力先・入力先", volume:"音量スライダー (全体 / マイク / アプリ別)", clip: "クリップボード履歴を貼り付け", window: "ウィンドウ配置 (左半分・最大化・別モニターへ)", http: "Webhook / HTTP リクエスト", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", open: "ファイル・フォルダを開く", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
-const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", window: "ウィンドウ配置", http: "HTTP リクエスト", obs: "OBS", powershell: "PowerShell" };
-const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, window: { op: "left" }, http: { url: "https://", method: "POST" }, obs: { op: "record" }, powershell: { command: "" } };
+const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", open: "ファイル・フォルダを開く", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", window: "ウィンドウ配置", http: "HTTP リクエスト", obs: "OBS", powershell: "PowerShell" };
+const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, open: { path: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, window: { op: "left" }, http: { url: "https://", method: "POST" }, obs: { op: "record" }, powershell: { command: "" } };
 
 // ---- ウィンドウ配置 ----
 const WIN_OPS = { left: "左半分", right: "右半分", top: "上半分", bottom: "下半分", tl: "左上 1/4", tr: "右上 1/4", bl: "左下 1/4", br: "右下 1/4", max: "最大化（最大化中なら元のサイズへ）", min: "最小化", center: "中央へ（サイズはそのまま）", nextmon: "次のモニターへ", prevmon: "前のモニターへ", custom: "位置と大きさを指定" };
@@ -474,6 +474,8 @@ function stepFields(s, i) {
     case "wait": return `<div class="row"><input type="number" min="0" max="60" step="0.1" data-s="${i}" data-k="sec" value="${(s.ms ?? 1000) / 1000}" style="width:90px"> 秒待つ</div>`;
     case "app": return inp("name", "アプリ名（スタートメニューの名前）", `list="al-step"`);
     case "run": return `<div class="row">${inp("path", "exe / .lnk / ファイルのパス")}<button class="btn" type="button" data-browse="${i}">参照…</button></div>` + inp("args", "引数（任意）");
+    case "open": return `<div class="row">${inp("path", "ファイル・フォルダのパス")}<button class="btn" type="button" data-browse="${i}" data-q="?any=1" title="ファイルを選ぶ">📄</button><button class="btn" type="button" data-browse="${i}" data-q="?folder=1" title="フォルダを選ぶ">📁</button></div>` +
+      `<label class="row" style="font-size:13px"><input type="checkbox" data-s="${i}" data-k="reuse" ${s.reuse !== false ? "checked" : ""}> 開いていれば前に出す（新しく開かない）</label>`;
     case "url": return inp("url", "https://…");
     case "mute": return `<div class="row"><select data-s="${i}" data-k="device">${opt("speaker", s.device || "speaker", "スピーカー")}${opt("mic", s.device, "マイク")}</select>
       <select data-s="${i}" data-k="mode">${opt("toggle", s.mode || "toggle", "切り替え")}${opt("on", s.mode, "ミュートする")}${opt("off", s.mode, "解除する")}</select></div>`;
@@ -751,6 +753,7 @@ function bindSteps(box, a) {
     }
     const s = steps[i];
     if (k === "sec") s.ms = Math.round(Math.max(0, Math.min(60, +el.value || 0)) * 1000);
+    else if (k === "reuse") { if (el.checked) delete s.reuse; else s.reuse = false; }   // 既定はオン
     else if (el.type === "checkbox") { if (el.checked) s[k] = true; else delete s[k]; }
     else if (el.value === "" && ["target", "args", "app", "body", "headers"].includes(k)) delete s[k];
     else if (k === "mon") { if (+el.value) s.mon = +el.value; else delete s.mon; }
@@ -765,7 +768,7 @@ function bindSteps(box, a) {
   });
   box.querySelectorAll("[data-rm-step]").forEach(b => b.onclick = () => { steps.splice(+b.dataset.rmStep, 1); redraw(); });
   box.querySelectorAll("[data-browse]").forEach(b => b.onclick = async () => {
-    const p = await pickPath(); if (!p) return;
+    const p = await pickPath(b.dataset.q || ""); if (!p) return;
     steps[+b.dataset.browse].path = p; redraw();
   });
   const add = $("addStep"), wait = $("addWait");
