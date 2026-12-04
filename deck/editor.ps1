@@ -331,7 +331,8 @@ function Invoke-EditorRequest($ctx) {
         'POST /api/pick' {
             # PC 側でファイル選択ダイアログを開き、フルパスを返す
             if (-not (Test-EditorRequest $ctx)) { return }
-            Send-Text $ctx (ConvertTo-Json -InputObject @{ path = (Show-FilePicker) } -Compress)
+            $p = if ((Get-Query $ctx 'folder') -eq '1') { Show-FolderPicker } else { Show-FilePicker ((Get-Query $ctx 'any') -eq '1') }
+            Send-Text $ctx (ConvertTo-Json -InputObject @{ path = $p } -Compress)
         }
         'POST /api/shortcut' {
             # ブラウザへドロップされた .lnk / .url を deck\shortcuts に保存 (ブラウザからは元のパスが分からないため)
@@ -363,15 +364,30 @@ function Test-EditorRequest($ctx) {
 }
 
 Add-Type -AssemblyName System.Windows.Forms
-function Show-FilePicker {
+function New-PickerOwner {
     # ブラウザの裏に隠れないよう、最前面の透明フォームを親にする
     $owner = New-Object Windows.Forms.Form
     $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0
     $owner.StartPosition = 'CenterScreen'; $owner.Size = New-Object Drawing.Size 1, 1
     $owner.Show(); $owner.Activate()
+    return $owner
+}
+function Show-FolderPicker {
+    $owner = New-PickerOwner
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'ボタンで開くフォルダを選択'
+    $dlg.ShowNewFolderButton = $false
+    try {
+        if ($dlg.ShowDialog($owner) -eq [Windows.Forms.DialogResult]::OK) { return $dlg.SelectedPath }
+        return $null
+    } finally { $dlg.Dispose(); $owner.Close(); $owner.Dispose() }
+}
+function Show-FilePicker([bool]$any) {
+    $owner = New-PickerOwner
     $dlg = New-Object Windows.Forms.OpenFileDialog
-    $dlg.Title = 'ボタンにするアプリ / ショートカット / ファイルを選択'
+    $dlg.Title = if ($any) { 'ボタンで開くファイルを選択' } else { 'ボタンにするアプリ / ショートカット / ファイルを選択' }
     $dlg.Filter = 'アプリ・ショートカット (*.exe;*.lnk;*.url;*.bat;*.cmd)|*.exe;*.lnk;*.url;*.bat;*.cmd|すべてのファイル (*.*)|*.*'
+    if ($any) { $dlg.FilterIndex = 2 }
     $dlg.DereferenceLinks = $false
     $dlg.InitialDirectory = [Environment]::GetFolderPath('Desktop')
     try {

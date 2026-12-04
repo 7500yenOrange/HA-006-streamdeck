@@ -651,6 +651,26 @@ public static class DeckWin {
         }, IntPtr.Zero);
         return res.ToArray();
     }
+
+    // そのファイルを開いているらしいウィンドウ (一番手前のもの)。タイトルにファイル名を含む、
+    // または「拡張子なしの名前 - アプリ名」(Word などは拡張子を出さない) で始まる。無ければ Zero
+    public static IntPtr FindByTitle(string file, string stem) {
+        IntPtr found = IntPtr.Zero;
+        var cmp = StringComparison.OrdinalIgnoreCase;
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h) || GetWindow(h, 4 /* GW_OWNER */) != IntPtr.Zero) return true;
+            if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+            int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+            if (GetWindowTextLength(h) == 0) return true;
+            string t = DeckInput.Title(h).TrimStart('*', ' ');   // 未保存の印 (*) は無視
+            bool hit = t.IndexOf(file, cmp) >= 0;
+            if (!hit && stem.Length >= 2)
+                foreach (var sep in new[] { " - ", " – ", " — " }) if (t.StartsWith(stem + sep, cmp)) { hit = true; break; }
+            if (hit) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 
 // マクロ記録: エディタで「記録開始」してから押したキーを覚える (最大 60 秒・2000 件。メモリだけで、ファイルには書かない)
@@ -1010,7 +1030,7 @@ function Get-ButtonIconName($btn) {
     $act = $btn.action
     if ($btn.appIcon) { return [string]$btn.appIcon }
     if ($act -and $act.type -eq 'app') { return [string]$act.name }
-    if ($act -and $act.type -eq 'run' -and -not $btn.icon) { return [string]$act.path }
+    if ($act -and $act.type -in 'run', 'open' -and -not $btn.icon) { return [Environment]::ExpandEnvironmentVariables([string]$act.path) }
     return $null
 }
 
@@ -1362,6 +1382,23 @@ function Get-ActionProcess($btn) {
     if ($r) { return $r } else { return $null }
 }
 
+# そのファイル / フォルダを開いているウィンドウ。無ければ Zero
+#   フォルダ: エクスプローラーの開いている場所で正確に探す / ファイル: ウィンドウのタイトルで探す
+function Find-OpenWindow([string]$full) {
+    if (Test-Path -LiteralPath $full -PathType Container) {
+        $want = $full.TrimEnd('\')
+        try {
+            foreach ($w in @((New-Object -ComObject Shell.Application).Windows())) {
+                $wp = $null
+                try { $wp = [string]$w.Document.Folder.Self.Path } catch { }
+                if ($wp -and $wp.TrimEnd('\') -ieq $want) { return [IntPtr][long]$w.HWND }
+            }
+        } catch { }
+        return [IntPtr]::Zero
+    }
+    return [DeckWin]::FindByTitle([IO.Path]::GetFileName($full), [IO.Path]::GetFileNameWithoutExtension($full))
+}
+
 # オーディオデバイスの一覧 ([id, 名前] の並び) から、ボタンに保存した id (なければ名前) で探す
 function Find-AudioDev($all, $want) {
     foreach ($d in $all) { if ($want.id -and $d[0] -eq $want.id) { return , $d } }
@@ -1439,6 +1476,18 @@ function Invoke-DeckAction($a) {
             else { Start-Process -FilePath $a.path }
         }
         'url' { Start-Process ([string]$a.url) }
+        'open' {
+            # ファイル・フォルダを開く。すでに開いていれば (reuse: false 以外) そのウィンドウを前面に出す
+            $p = [Environment]::ExpandEnvironmentVariables([string]$a.path).Trim().Trim('"')
+            if (-not $p) { throw '開くファイル・フォルダが指定されていません' }
+            if (-not (Test-Path -LiteralPath $p)) { throw "見つかりません: $p" }
+            $full = (Resolve-Path -LiteralPath $p).ProviderPath
+            if ($a.reuse -ne $false) {
+                $h = Find-OpenWindow $full
+                if ($h -ne [IntPtr]::Zero -and [DeckInput]::Focus($h)) { Write-Host '  → 開いているウィンドウを前面に出しました'; return }
+            }
+            Start-Process -FilePath $full
+        }
         'audiodev' {
             # オーディオの出力先 / 入力先 (既定のデバイス) を切り替える
             #   mode: set (決まったデバイスにする、既定) / cycle (list の中で順番に。list が空なら全部)

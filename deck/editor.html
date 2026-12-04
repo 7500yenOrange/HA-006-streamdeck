@@ -372,7 +372,7 @@ const PRESETS = [
   { label: "PowerShell", icon: "⚡", color: "#1e3a8a", action: { type: "powershell", command: "Write-Host hello" } },
   { label: "ページ移動", icon: "📑", color: "#1f2937", action: { type: "page", page: "main" } },
 ];
-const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", audiodev: "オーディオの出力先・入力先", volume:"音量スライダー (全体 / マイク / アプリ別)", clip: "クリップボード履歴を貼り付け", window: "ウィンドウ配置 (左半分・最大化・別モニターへ)", http: "Webhook / HTTP リクエスト", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
+const TYPES = { none: "何もしない", folder: "フォルダ", profile: "プロファイル切り替え", sound: "効果音を鳴らす", timer: "タイマー", keys: "キー入力", text: "文字入力", mute: "ミュート (スピーカー / マイク)", audiodev: "オーディオの出力先・入力先", volume:"音量スライダー (全体 / マイク / アプリ別)", clip: "クリップボード履歴を貼り付け", window: "ウィンドウ配置 (左半分・最大化・別モニターへ)", http: "Webhook / HTTP リクエスト", obs: "OBS (配信・録画・シーン)", app: "アプリ起動", open: "ファイル・フォルダを開く", run: "プログラム実行", url: "URL を開く", powershell: "PowerShell", page: "ページ移動", multi: "複数の手順 (Multi Action)" };
 // 複数の手順の中で使える動作 (ページ移動と、手順の入れ子は不可)
 const STEP_TYPES = { keys: "キー入力", text: "文字入力", wait: "待つ", app: "アプリ起動", run: "プログラム実行", url: "URL を開く", mute: "ミュート", sound: "効果音", window: "ウィンドウ配置", http: "HTTP リクエスト", obs: "OBS", powershell: "PowerShell" };
 const STEP_DEFAULT = { keys: { keys: "" }, text: { text: "" }, wait: { ms: 1000 }, app: { name: "" }, run: { path: "" }, url: { url: "https://" }, mute: { device: "speaker" }, sound: { file: "win:tada.wav" }, window: { op: "left" }, http: { url: "https://", method: "POST" }, obs: { op: "record" }, powershell: { command: "" } };
@@ -821,7 +821,7 @@ function iconName(b) {
   const a = b.action || {};
   if (b.appIcon) return b.appIcon;
   if (a.type === "app") return a.name;
-  if (a.type === "run" && !b.icon) return a.path;
+  if ((a.type === "run" || a.type === "open") && !b.icon) return a.path;
   return null;
 }
 // 状態ごとの見た目 (端末と同じ規則: 状態2で未指定の項目は状態1を引き継ぐ)
@@ -1396,7 +1396,11 @@ function dropData(e) { try { return JSON.parse(e.dataTransfer.getData("text/plai
 
 // ---- ファイル (エクスプローラーからのドロップ / ファイル選択) ----
 function baseName(p) { return p.split(/[\\/]/).pop().replace(/\.(lnk|url|exe|bat|cmd)$/i, ""); }
-function fileButton(path) { return { label: baseName(path), color: "#2b2f3a", action: { type: "run", path } }; }
+// アプリ・ショートカットは「プログラム実行」、それ以外のファイルは「ファイル・フォルダを開く」(開いていれば前面へ)
+function fileButton(path) {
+  const prog = /\.(exe|lnk|url|bat|cmd|com|msc|ps1|vbs)$/i.test(path);
+  return { label: baseName(path), color: "#2b2f3a", action: prog ? { type: "run", path } : { type: "open", path } };
+}
 function freeSlots(start) {
   const arr = btns(), total = cfg.columns * cfg.rows, out = [];
   for (let k = 0; k < total; k++) {
@@ -1481,9 +1485,9 @@ async function dropFiles(i, files) {
   markDirty(); renderGrid(); renderInspector();
   if (failed.length) alert("次のファイルはドラッグでは場所が分からないため追加できませんでした。\n「📂 ファイル / ショートカットから追加…」で選んでください。\n\n" + failed.join("\n"));
 }
-async function pickPath() {
+async function pickPath(q) {
   $("status").textContent = "PC 側のファイル選択ダイアログを表示中…";
-  try { return (await post("/api/pick", "")).path || null; }
+  try { return (await post("/api/pick" + (q || ""), "")).path || null; }
   finally { $("status").textContent = dirty ? "未保存の変更あり" : "保存済み"; }
 }
 $("pickFile").onclick = async () => {
@@ -1598,6 +1602,9 @@ function actionHtml(a) {
     case "text": act = field("入力する文字", `<textarea data-a="text" rows="3">${esc(a.text)}</textarea>`); break;
     case "app": act = field("アプリ名（スタートメニューの名前）", `<input data-a="name" list="al-app" value="${esc(a.name)}">${appOptions("al-app")}`); break;
     case "run": act = field("パス (exe / .lnk / ファイル / フォルダ)", `<div class="row"><input data-a="path" id="runPath" value="${esc(a.path)}"><button class="btn" id="browse" type="button">参照…</button></div>`) + field("引数", `<input data-a="args" value="${esc(a.args)}">`); break;
+    case "open": act = field("開くファイル・フォルダ", `<input data-a="path" id="runPath" value="${esc(a.path)}" placeholder="例: C:\\Users\\…\\家計簿.xlsx / D:\\写真"><div class="row" style="margin-top:6px"><button class="btn" id="browseFile" type="button">📄 ファイルを選ぶ…</button><button class="btn" id="browseDir" type="button">📁 フォルダを選ぶ…</button></div>`) +
+      `<label class="row" style="margin-bottom:8px"><input type="checkbox" id="openReuse" ${a.reuse !== false ? "checked" : ""}> すでに開いていれば、新しく開かずにそのウィンドウを前に出す</label>` +
+      `<div class="keyhelp">ファイルはそのファイルに関連付けられたアプリ（Excel・PDF ビューアなど）で、フォルダはエクスプローラーで開きます。開いているかどうかは、フォルダはエクスプローラーの場所、ファイルはウィンドウのタイトル（ファイル名）で見分けます。<code>%USERPROFILE%\\Desktop</code> のような書き方も使えます。</div>`; break;
     case "url": act = field("URL", `<input data-a="url" value="${esc(a.url)}">`); break;
     case "powershell": act = field("コマンド", `<textarea data-a="command" rows="4">${esc(a.command)}</textarea>`); break;
     case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
@@ -1722,13 +1729,19 @@ function bindAction(box, a, setNew, face) {
     if (k === "volume" && e && e.type === "change") { renderInspector(); return; }   // 音量の表示を更新
     markDirty(); renderGrid();
   });
-  const br = $("browse");
-  if (br) br.onclick = async () => {
-    const p = await pickPath(); if (!p) return;
+  const pickInto = q => async () => {
+    const p = await pickPath(q); if (!p) return;
     a.path = p; $("runPath").value = p;
     if (face && (!face.label || face.label === "新しいボタン")) face.label = baseName(p);
     markDirty(); renderGrid(); renderInspector();
   };
+  const br = $("browse");
+  if (br) br.onclick = pickInto("");
+  const bf = $("browseFile"), bd = $("browseDir");
+  if (bf) bf.onclick = pickInto("?any=1");
+  if (bd) bd.onclick = pickInto("?folder=1");
+  const or = $("openReuse");
+  if (or) or.onchange = () => { if (or.checked) delete a.reuse; else a.reuse = false; markDirty(); };
   if (a.type === "multi") bindSteps(box, a);
   // 効果音 / タイマー
   const sAdd = $("sndAdd");
