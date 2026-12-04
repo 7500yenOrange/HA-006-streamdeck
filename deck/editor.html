@@ -801,7 +801,7 @@ function btns() {
   return list;
 }
 // 端末で自動の表示に使うマス (左下のページ切替、フォルダの中の左上「戻る」)
-function reserved(i) { return (navOn() && i === navIndex()) || (folderStack.length > 0 && i === 0); }
+function reserved(i) { return isNavCell(i) || (folderStack.length > 0 && i === 0); }
 function openFolderEdit(i) {
   const b = btns()[i]; if (!b) return;
   if (!b.folder) b.folder = { buttons: [] };
@@ -820,6 +820,9 @@ function renderCrumb() {
 }
 function navOn() { return cfg.nav !== false && cfg.pages.length > 1; }
 function navIndex() { return (cfg.rows - 1) * cfg.columns; }
+// 左下 = ◀ 前のページ、その右隣 = ▶ 次のページ (列が 1 つなら左下 1 マスだけ)
+function navNextIndex() { return cfg.columns >= 2 ? navIndex() + 1 : -1; }
+function isNavCell(i) { return navOn() && i >= 0 && (i === navIndex() || i === navNextIndex()); }
 function iconName(b) {
   const a = b.action || {};
   if (b.appIcon) return b.appIcon;
@@ -1182,9 +1185,10 @@ function renderGrid() {
   for (let i = 0; i < C * R; i++) {
     const c = document.createElement("div");
     c.dataset.i = i;
-    if (navOn() && i === navIndex()) {
+    if (isNavCell(i)) {
       c.className = "cell nav";
-      c.innerHTML = `<div class="lbl">ページ切替\n(固定)</div>`;
+      c.innerHTML = navNextIndex() < 0 ? `<div class="lbl">ページ切替\n(固定)</div>`
+        : i === navIndex() ? `<div class="lbl">◀ 前のページ\n(固定)</div>` : `<div class="lbl">次のページ ▶\n(固定)</div>`;
       c.onclick = () => { sel = i; renderInspector(); };
       g.appendChild(c); continue;
     }
@@ -1254,7 +1258,7 @@ function renderGrid() {
     c.ondrop = e => { e.preventDefault(); c.classList.remove("over"); dropOnCell(i, e); };
     g.appendChild(c);
   }
-  const hidden = arr.slice(C * R).filter(Boolean).length + (navOn() && arr[navIndex()] ? 1 : 0);
+  const hidden = arr.slice(C * R).filter(Boolean).length + [navIndex(), navNextIndex()].filter(k => isNavCell(k) && arr[k]).length;
   $("overflow").textContent = hidden ? `⚠ このページには表示されないボタンが ${hidden} 個あります（グリッド外 / ページ切替マスの下）。列・行を増やすか移動してください。` : "";
 }
 
@@ -1524,9 +1528,9 @@ function dropOnCell(i, e) {
 function dropOnPage(p, e) {
   const d = dropData(e); if (!d) return;
   const target = cfg.pages[p].buttons || (cfg.pages[p].buttons = []);
-  const navI = (cfg.pages.length > 1 && cfg.nav !== false) ? navIndex() : -1;
+  const navOnAll = cfg.pages.length > 1 && cfg.nav !== false;
   let slot = 0;
-  while (target[slot] || slot === navI) slot++;
+  while (target[slot] || (navOnAll && (slot === navIndex() || slot === navNextIndex()))) slot++;
   const src = btns();   // ドラッグ元 = 今表示しているページ (フォルダを開いていればその中)
   const b = d.from != null ? src[d.from] : d.make;
   if (!b) return;
@@ -1859,8 +1863,10 @@ function bindRunning(b) {
 function renderInspector() {
   const box = $("inspector");
   if (sel == null) { box.innerHTML = `<h2>ボタン</h2><div class="hint">グリッドのマスをクリックして編集します。</div>`; return; }
-  if (navOn() && sel === navIndex()) {
-    box.innerHTML = `<h2>ページ切替マス</h2><div class="hint">端末ではここに現在のページ名が表示され、タップで次のページ、長押しで前のページへ移動します。左右スワイプでも切り替わります。<br><br>不要なら上の「左下にページ切替」をオフにしてください。</div>`;
+  if (isNavCell(sel)) {
+    box.innerHTML = navNextIndex() < 0
+      ? `<h2>ページ切替マス</h2><div class="hint">端末ではここに現在のページ名が表示され、タップで次のページ、長押しで前のページへ移動します。左右スワイプでも切り替わります。<br><br>不要なら上の「左下にページ切替」をオフにしてください。</div>`
+      : `<h2>ページ切替マス</h2><div class="hint">下の段の左 2 マスはページ切替に使います。<br>・左下 ◀ … 前のページ (下に現在のページ名)<br>・その右 ▶ … 次のページ (下にページ位置の点)<br>左右スワイプでも切り替わります。<br><br>不要なら上の「左下にページ切替」をオフにしてください。</div>`;
     return;
   }
   const b = btns()[sel];

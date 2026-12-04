@@ -817,7 +817,10 @@ public class MainActivity extends Activity {
             for (int i = 0; i < cols * rows; i++) {
                 float x = (i % cols) * w, y = (i / cols) * h;
                 r.set(x + gap, y + gap, x + w - gap, y + h - gap);
-                if (nav && i == navIndex()) { drawNav(cv, i == pressed, m, rad); continue; }
+                if (nav && isNavCell(i)) {
+                    drawNav(cv, i == pressed, m, rad, navNextIndex() < 0 ? 0 : (i == navIndex() ? -1 : 1));
+                    continue;
+                }
                 if (inFolder() && i == 0) { drawBack(cv, i == pressed, m, rad); continue; }   // フォルダの中の左上は「戻る」
                 JSONObject b = bs.optJSONObject(i);
                 p.setStyle(Paint.Style.FILL);
@@ -979,7 +982,18 @@ public class MainActivity extends Activity {
 
         int navIndex() { return (rows - 1) * cols; }
 
-        void drawNav(Canvas cv, boolean down, float m, float rad) {
+        // 左下の右隣 = ▶ 次のページ (列が 1 つしかない時は使わず、左下 1 マスでタップ/長押し)
+        int navNextIndex() { return cols >= 2 ? navIndex() + 1 : -1; }
+
+        boolean isNavCell(int i) { return navOn() && i >= 0 && (i == navIndex() || i == navNextIndex()); }
+
+        // 押したナビのマスで進む向き: ◀ = -1、▶ = +1 (1 マス式は長押しで -1)
+        int navDir(int i, long heldMs) {
+            if (navNextIndex() < 0) return heldMs > 500 ? -1 : 1;
+            return i == navIndex() ? -1 : 1;
+        }
+
+        void drawNav(Canvas cv, boolean down, float m, float rad, int dir) {
             if (down) r.inset(m * 0.03f, m * 0.03f);
             p.setStyle(Paint.Style.FILL);
             p.setColor(down ? 0xFF0F172A : 0xFF1E293B);
@@ -995,6 +1009,34 @@ public class MainActivity extends Activity {
             JSONObject pg = ps.optJSONObject(page);
             String name = pg == null ? "" : pg.optString("name", "");
             float cx = r.centerX();
+            if (dir != 0) {
+                // 2 マス式: 左 = ◀ 前のページ (下にページ名)、右 = ▶ 次のページ (下に位置の点)
+                p.setColor(Color.WHITE);
+                p.setTextSize(r.height() * 0.36f);
+                drawLines(cv, dir < 0 ? "◀" : "▶", cx, r.top + r.height() * 0.38f);
+                float cy = r.top + r.height() * 0.76f;
+                if (dir < 0) {
+                    p.setColor(0xFFCBD5E1);
+                    p.setTextSize(fit(name, r.width() * 0.86f, r.height() * 0.16f));
+                    drawLines(cv, name, cx, cy);
+                } else if (autoActive) {
+                    p.setColor(0xFF67E8F9);
+                    p.setTextSize(fit("⚡ 自動切替", r.width() * 0.86f, r.height() * 0.13f));
+                    drawLines(cv, "⚡ 自動切替", cx, cy);
+                } else if (n <= 8) {
+                    float dr = m * 0.028f, step = Math.min(m * 0.09f, r.width() * 0.8f / n);
+                    float x0 = cx - step * (n - 1) / 2f;
+                    for (int k = 0; k < n; k++) {
+                        p.setColor(k == page ? Color.WHITE : 0xFF64748B);
+                        cv.drawCircle(x0 + k * step, cy, k == page ? dr * 1.25f : dr, p);
+                    }
+                } else {
+                    p.setColor(0xFFCBD5E1);
+                    p.setTextSize(r.height() * 0.15f);
+                    drawLines(cv, (page + 1) + " / " + n, cx, cy);
+                }
+                return;
+            }
             p.setColor(Color.WHITE);
             p.setTextSize(fit(name, r.width() * 0.86f, r.height() * 0.19f));
             drawLines(cv, name, cx, r.top + r.height() * 0.30f);
@@ -1475,10 +1517,18 @@ public class MainActivity extends Activity {
             String[] icons = { "", "⏮", "⏪", paused ? "▶" : "❚❚", "⏩", "⏭", "🔉", "🔊" };
             String[] labels = { "", "前へ", "-10秒", paused ? "再生" : "一時停止", "+10秒", "次へ", "音量 −", "音量 ＋" };
             for (int k = 0; k < 8; k++) {
+                if (k == 0) {   // 左下 1 マスを半分ずつ ◀ 前 / ▶ 次 のページに
+                    for (int d = 0; d < 2; d++) {
+                        r.set(d * cw / 2f + pad, cy0 + pad, (d + 1) * cw / 2f - pad / 2f, H - pad);
+                        boolean dn = pressedHit == hits.size();
+                        addHit(r, d == 0 ? "NAVPREV" : "NAVNEXT");
+                        drawNav(cv, dn, m * 0.7f, rad * 0.7f, d == 0 ? -1 : 1);
+                    }
+                    continue;
+                }
                 r.set(k * cw + pad, cy0 + pad, (k + 1) * cw - pad, H - pad);
                 boolean down = pressedHit == hits.size();
                 addHit(r, cmds[k]);
-                if (k == 0) { drawNav(cv, down, m, rad); continue; }
                 if (down) r.inset(m * 0.03f, m * 0.03f);
                 int col = k == 3 ? 0xFFDC2626 : 0xFF1F2937;
                 p.setStyle(Paint.Style.FILL);
@@ -1643,7 +1693,8 @@ public class MainActivity extends Activity {
                     if (Math.abs(dx) > getWidth() / 6f && Math.abs(dx) > Math.abs(dy) * 1.5f) { turnPage(dx < 0 ? 1 : -1); return true; }
                     if (k < 0 || k >= hits.size() || !hits.get(k).r.contains(x, y)) return true;
                     String cmd = hits.get(k).cmd;
-                    if (cmd.equals("NAV")) turnPage(SystemClock.uptimeMillis() - downT > 500 ? -1 : 1);
+                    if (cmd.equals("NAVPREV")) turnPage(-1);
+                    else if (cmd.equals("NAVNEXT")) turnPage(1);
                     else if (cmd.startsWith("SRC ")) selectSource(cmd.substring(4));
                     else if (cmd.equals("CANDNEXT")) { candOff += 6; invalidate(); }
                     else if (cmd.equals("CANDPREV")) { candOff = Math.max(0, candOff - 6); invalidate(); }
@@ -1738,7 +1789,7 @@ public class MainActivity extends Activity {
                     downY = e.getY();
                     downT = SystemClock.uptimeMillis();
                     int c = cellAt(downX, downY);
-                    boolean isNav = navOn() && c == navIndex();
+                    boolean isNav = isNavCell(c);
                     boolean isBack = inFolder() && c == 0;
                     pressed = (isNav || isBack || buttons().optJSONObject(c) != null) ? c : -1;
                     if (isBack) isNav = true;   // 「戻る」には長押しなどを付けない
@@ -1808,10 +1859,10 @@ public class MainActivity extends Activity {
                         return true;
                     }
                     if (i >= 0 && cellAt(e.getX(), e.getY()) == i) {
-                        if (inFolder() && i == 0 && !(navOn() && i == navIndex()))
+                        if (inFolder() && i == 0 && !isNavCell(i))
                             closeFolder();
-                        else if (navOn() && i == navIndex())
-                            turnPage(SystemClock.uptimeMillis() - downT > 500 ? -1 : 1);
+                        else if (isNavCell(i))
+                            turnPage(navDir(i, SystemClock.uptimeMillis() - downT));
                         else
                             tapped(i);
                     }
