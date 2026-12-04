@@ -214,6 +214,97 @@ public static class DeckAudio {
         return l.Count > 0;
     }
 }
+// ---- オーディオの出力先・入力先 (既定のデバイス) の一覧と切り替え ----
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumeratorX {
+    int EnumAudioEndpoints(int flow, int mask, out IMMDeviceCollectionX devs);
+    int GetDefaultAudioEndpoint(int flow, int role, out IMMDeviceX d);
+}
+[ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollectionX { int GetCount(out uint n); int Item(uint i, out IMMDeviceX d); }
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceX {
+    int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    int OpenPropertyStore(int access, out IPropertyStoreX ps);
+    int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    int GetState(out int st);
+}
+[StructLayout(LayoutKind.Sequential)] struct PropKeyX { public Guid fmtid; public int pid; }
+[StructLayout(LayoutKind.Sequential)] struct PropVarX { public ushort vt; public ushort r1, r2, r3; public IntPtr p; public IntPtr p2; }
+[ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStoreX {
+    int GetCount(out uint n); int GetAt(uint i, out PropKeyX k);
+    int GetValue(ref PropKeyX k, out PropVarX v);
+}
+// Windows のサウンド設定が使っている非公開の IPolicyConfig (Windows 7〜11 で同じ)
+[ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfigX {
+    int GetMixFormat(IntPtr a, IntPtr b); int GetDeviceFormat(IntPtr a, int b, IntPtr c); int ResetDeviceFormat(IntPtr a);
+    int SetDeviceFormat(IntPtr a, IntPtr b, IntPtr c); int GetProcessingPeriod(IntPtr a, int b, IntPtr c, IntPtr d);
+    int SetProcessingPeriod(IntPtr a, IntPtr b); int GetShareMode(IntPtr a, IntPtr b); int SetShareMode(IntPtr a, IntPtr b);
+    int GetPropertyValue(IntPtr a, IntPtr b, IntPtr c); int SetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
+    int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    int SetEndpointVisibility(IntPtr a, int b);
+}
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class PolicyConfigClientX { }
+
+public static class DeckAudioDev {
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVarX v);
+    static IMMDeviceEnumeratorX En() { return (IMMDeviceEnumeratorX)new MMDeviceEnumerator(); }
+    static string Name(IMMDeviceX d) {
+        IPropertyStoreX ps;
+        if (d.OpenPropertyStore(0 /* STGM_READ */, out ps) != 0 || ps == null) return "";
+        var k = new PropKeyX { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };   // PKEY_Device_FriendlyName
+        PropVarX v;
+        if (ps.GetValue(ref k, out v) != 0) return "";
+        string s = v.vt == 31 /* VT_LPWSTR */ ? Marshal.PtrToStringUni(v.p) : "";
+        PropVariantClear(ref v);
+        return s ?? "";
+    }
+    static string Esc(string s) {
+        var sb = new System.Text.StringBuilder();
+        foreach (char c in s) {
+            if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+            else if (c < 0x20) sb.AppendFormat("\\u{0:x4}", (int)c);
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+    // flow: 0 = 出力 (スピーカー等), 1 = 入力 (マイク)
+    public static string DefaultId(int flow) {
+        IMMDeviceX d; string id;
+        if (En().GetDefaultAudioEndpoint(flow, 0 /* eConsole */, out d) != 0 || d == null) return "";
+        return d.GetId(out id) == 0 ? id : "";
+    }
+    // 使える (有効な) デバイスの一覧: [[id, 名前], ...]
+    public static List<string[]> Devices(int flow) {
+        var res = new List<string[]>();
+        IMMDeviceCollectionX c;
+        if (En().EnumAudioEndpoints(flow, 1 /* DEVICE_STATE_ACTIVE */, out c) != 0 || c == null) return res;
+        uint n; c.GetCount(out n);
+        for (uint i = 0; i < n; i++) {
+            IMMDeviceX d; string id;
+            if (c.Item(i, out d) != 0 || d == null || d.GetId(out id) != 0) continue;
+            res.Add(new[] { id, Name(d) });
+        }
+        return res;
+    }
+    // エディタ用: [{"id":..,"name":..,"def":true}, ...]
+    public static string ListJson(int flow) {
+        string def = DefaultId(flow);
+        var sb = new System.Text.StringBuilder("[");
+        foreach (var x in Devices(flow)) {
+            if (sb.Length > 1) sb.Append(',');
+            sb.Append("{\"id\":\"").Append(Esc(x[0])).Append("\",\"name\":\"").Append(Esc(x[1])).Append("\",\"def\":").Append(x[0] == def ? "true" : "false").Append('}');
+        }
+        return sb.Append(']').ToString();
+    }
+    // 既定のデバイスにする (通常・マルチメディア・通信の 3 つとも)
+    public static void SetDefault(string id) {
+        var pc = (IPolicyConfigX)new PolicyConfigClientX();
+        for (int role = 0; role < 3; role++) Marshal.ThrowExceptionForHR(pc.SetDefaultEndpoint(id, role));
+    }
+}
 [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioSessionManager2 {
     int GetAudioSessionControl(IntPtr g, int f, out IntPtr c); int GetSimpleAudioVolume(IntPtr g, int f, out IntPtr v);
@@ -1271,6 +1362,13 @@ function Get-ActionProcess($btn) {
     if ($r) { return $r } else { return $null }
 }
 
+# オーディオデバイスの一覧 ([id, 名前] の並び) から、ボタンに保存した id (なければ名前) で探す
+function Find-AudioDev($all, $want) {
+    foreach ($d in $all) { if ($want.id -and $d[0] -eq $want.id) { return , $d } }
+    foreach ($d in $all) { if ($want.name -and $d[1] -eq $want.name) { return , $d } }
+    return $null
+}
+
 # プロセス名 → そのウィンドウ (手前から順)
 function Find-ProcWindows([string]$name, $procs) {
     if (-not $procs) { $procs = [Diagnostics.Process]::GetProcesses() }
@@ -1341,6 +1439,30 @@ function Invoke-DeckAction($a) {
             else { Start-Process -FilePath $a.path }
         }
         'url' { Start-Process ([string]$a.url) }
+        'audiodev' {
+            # オーディオの出力先 / 入力先 (既定のデバイス) を切り替える
+            #   mode: set (決まったデバイスにする、既定) / cycle (list の中で順番に。list が空なら全部)
+            $flow = if ($a.flow -eq 'in') { 1 } else { 0 }
+            $what = if ($flow) { '入力' } else { '出力' }
+            $all = [DeckAudioDev]::Devices($flow)
+            if ($a.mode -eq 'cycle') {
+                $cands = New-Object System.Collections.ArrayList
+                if (@($a.list).Count) {
+                    foreach ($w in @($a.list)) { $d = Find-AudioDev $all $w; if ($d) { [void]$cands.Add($d) } }
+                } else { foreach ($d in $all) { [void]$cands.Add($d) } }
+                if (-not $cands.Count) { throw "切り替え先の${what}デバイスが見つかりません" }
+                $cur = [DeckAudioDev]::DefaultId($flow)
+                $idx = -1
+                for ($k = 0; $k -lt $cands.Count; $k++) { if ($cands[$k][0] -eq $cur) { $idx = $k } }
+                $next = $cands[($idx + 1) % $cands.Count]
+            } else {
+                $next = Find-AudioDev $all $a
+                if (-not $next) { throw "${what}デバイスが見つかりません: $($a.name) (接続されていないか、無効になっています)" }
+            }
+            [DeckAudioDev]::SetDefault($next[0])
+            Write-Host "  → ${what}: $($next[1])"
+            if ($a.mode -eq 'cycle') { [pscustomobject]@{ DeckShow = "${what}: $($next[1])" } }
+        }
         'mute' {
             # device: speaker / mic、mode: toggle (既定) / on / off
             $dev = if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }

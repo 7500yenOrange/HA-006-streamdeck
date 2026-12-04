@@ -43,6 +43,10 @@ function Initialize-DeckButtons($list, [int]$pi, [string]$path) {
             }
         }
         # 実際の PC の状態と表示を合わせるトグル (状態2 = ミュート中)
+        # 出力先・入力先のボタンは、選ばれている時の見た目 (状態2) が無ければ緑にする
+        if ($btn.action.type -eq 'audiodev' -and $btn.action.mode -ne 'cycle' -and -not $btn.toggle) {
+            $btn | Add-Member -NotePropertyName toggle -NotePropertyValue ([pscustomobject]@{ color = '#1E7A46' }) -Force
+        }
         $src = Get-SyncSource $btn
         if ($src) {
             $btn | Add-Member -NotePropertyName sync -NotePropertyValue $src -Force
@@ -211,6 +215,9 @@ function Send-Live($writer) {
 #  - "sync": "speaker" | "mic" を明示 / "none" で無効
 #  - 動作が mute (スピーカー/マイク) か、キー volume_mute のトグルなら自動
 function Get-SyncSource($btn) {
+    # オーディオの出力先・入力先: 状態2 = そのデバイスが今の既定
+    $a = $btn.action
+    if ($a.type -eq 'audiodev' -and $a.mode -ne 'cycle' -and $a.id) { return "audiodev:$(if ($a.flow -eq 'in') { 1 } else { 0 }):$($a.id)" }
     if (-not $btn.toggle) { return $null }
     if ($btn.sync) { if ($btn.sync -in 'speaker', 'mic') { return [string]$btn.sync } else { return $null } }
     $a = $btn.action
@@ -230,6 +237,10 @@ function Get-SyncSource($btn) {
 
 function Get-SyncState([string]$src) {
     if ($src.StartsWith('obs:')) { return [DeckObs]::State($src.Substring(4)) }
+    if ($src.StartsWith('audiodev:')) {
+        $p = $src.Split(':', 3)
+        try { if ([DeckAudioDev]::DefaultId([int]$p[1]) -eq $p[2]) { return 1 } else { return 0 } } catch { return -1 }
+    }
     try { if ([DeckAudio]::GetMute($src)) { return 1 } else { return 0 } } catch { return -1 }
 }
 
@@ -404,10 +415,13 @@ function Invoke-DeckLine([string]$line, $writer) {
                 elseif ($kind -eq 'tap' -and $act -eq $btn.action -and $btn.focusRunning -ne $false -and ($rp = Get-ActionProcess $btn) -and (Show-RunningApp $rp)) {
                     Write-Host '  → 起動中なので前面に出しました'   # アプリボタン: 起動中ならもう一つ起動せず前面へ
                 }
-                else { Invoke-DeckAction $act }
+                else {
+                    $res = Invoke-DeckAction $act
+                    foreach ($r in @($res)) { if ($r -and $r.PSObject.Properties['DeckShow']) { Send-Line $writer "MSG $($r.DeckShow)" } }   # 結果を端末に表示 (出力先の切り替えなど)
+                }
                 Send-Line $writer ("OK $p $b" + $(if ($kind -ne 'tap') { " $kind" } else { '' }))
                 Add-DeckUsage $useProfile $p $usePage $usePath $b ([string]$btn.label) $kind $true
-                if ($btn.sync -or $act.type -in 'mute', 'obs', 'volume') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer; Send-VolStates $writer }   # 押した直後に実際の状態を反映
+                if ($btn.sync -or $act.type -in 'mute', 'obs', 'volume', 'audiodev') { Start-Sleep -Milliseconds 150; Send-SyncStates $writer; Send-VolStates $writer }   # 押した直後に実際の状態を反映
             } catch {
                 $msg = $_.Exception.Message -replace '[\r\n]+', ' '
                 Write-Warning "[$($btn.label)] $msg"

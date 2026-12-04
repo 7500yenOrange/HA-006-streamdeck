@@ -238,6 +238,12 @@ function Invoke-EditorRequest($ctx) {
             $names = @(); try { $names = @([DeckAudio]::AppNames()) } catch { }
             Send-Text $ctx (ConvertTo-Json -InputObject $names -Compress)
         }
+        'GET /api/audiodevs' {
+            # オーディオの出力先・入力先の候補 (今使えるデバイスと、今の既定)
+            $o = '[]'; $i = '[]'
+            try { $o = [DeckAudioDev]::ListJson(0); $i = [DeckAudioDev]::ListJson(1) } catch { }
+            Send-Text $ctx ('{"out":' + $o + ',"in":' + $i + '}')
+        }
         'POST /api/rec/start' {
             # マクロ記録の開始 (delay ミリ秒後から、最大 max 秒)
             if (-not (Test-EditorRequest $ctx)) { return }
