@@ -149,8 +149,28 @@ public static class DeckAudio {
         Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out o));
         return (IAudioEndpointVolume)o;
     }
-    public static bool GetMute(string device) { bool m; Marshal.ThrowExceptionForHR(Endpoint(device).GetMute(out m)); return m; }
-    public static void SetMute(string device, bool mute) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMute(mute, IntPtr.Zero)); }
+    public static bool GetMute(string device) {
+        if (device == "allmic") { var l = AllMics(); foreach (var v in l) { bool x; if (v.GetMute(out x) == 0 && !x) return false; } return true; }
+        bool m; Marshal.ThrowExceptionForHR(Endpoint(device).GetMute(out m)); return m;
+    }
+    public static void SetMute(string device, bool mute) {
+        if (device == "allmic") { foreach (var v in AllMics()) v.SetMute(mute, IntPtr.Zero); return; }
+        Marshal.ThrowExceptionForHR(Endpoint(device).SetMute(mute, IntPtr.Zero));
+    }
+    // "allmic": 有効なマイクすべて (LINE などの通話アプリが既定以外のマイクを使っていても確実に消す)
+    static List<IAudioEndpointVolume> AllMics() {
+        var res = new List<IAudioEndpointVolume>();
+        IMMDeviceCollectionX c;
+        if (((IMMDeviceEnumeratorX)new MMDeviceEnumerator()).EnumAudioEndpoints(1, 1 /* ACTIVE */, out c) == 0 && c != null) {
+            uint n; c.GetCount(out n);
+            for (uint i = 0; i < n; i++) {
+                IMMDeviceX d; object o; var iid = typeof(IAudioEndpointVolume).GUID;
+                if (c.Item(i, out d) == 0 && d != null && d.Activate(ref iid, 23, IntPtr.Zero, out o) == 0) res.Add((IAudioEndpointVolume)o);
+            }
+        }
+        if (res.Count == 0) throw new InvalidOperationException("マイクがありません");
+        return res;
+    }
     // 音量 0〜100
     public static int GetVol(string device) { float f; Marshal.ThrowExceptionForHR(Endpoint(device).GetMasterVolumeLevelScalar(out f)); return (int)Math.Round(f * 100); }
     public static void SetVol(string device, int v) { Marshal.ThrowExceptionForHR(Endpoint(device).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, v)) / 100f, IntPtr.Zero)); }
@@ -1513,8 +1533,8 @@ function Invoke-DeckAction($a) {
             if ($a.mode -eq 'cycle') { [pscustomobject]@{ DeckShow = "${what}: $($next[1])" } }
         }
         'mute' {
-            # device: speaker / mic、mode: toggle (既定) / on / off
-            $dev = if ($a.device -eq 'mic') { 'mic' } else { 'speaker' }
+            # device: speaker / mic / allmic (すべてのマイク)、mode: toggle (既定) / on / off
+            $dev = if ($a.device -in 'mic', 'allmic') { [string]$a.device } else { 'speaker' }
             $want = switch ([string]$a.mode) { 'on' { $true } 'off' { $false } default { -not [DeckAudio]::GetMute($dev) } }
             [DeckAudio]::SetMute($dev, $want)
         }

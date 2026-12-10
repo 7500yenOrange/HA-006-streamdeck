@@ -342,6 +342,7 @@ const PRESETS = [
   { label: "", color: "#1e293b", action: { type: "volume", device: "mic" }, _name: "マイク音量スライダー" },
   { label: "", color: "#1e293b", action: { type: "volume", device: "app", app: "chrome" }, _name: "アプリの音量スライダー" },
   { label: "マイク ON", icon: "🎤", color: "#065f46", action: { type: "mute", device: "mic" }, toggle: { label: "マイク OFF", icon: "🔕", color: "#b91c1c" } },
+  { label: "通話マイク", icon: "🎤", color: "#065f46", action: { type: "mute", device: "allmic" }, toggle: { label: "通話ミュート中", icon: "🔕", color: "#b91c1c" }, _name: "通話マイクミュート (LINE など)" },
   { label: "コピー", icon: "📋", color: "#374151", action: { type: "keys", keys: "ctrl+c" } },
   { label: "貼り付け", icon: "📄", color: "#374151", action: { type: "keys", keys: "ctrl+v" } },
   { label: "元に戻す", icon: "↩", color: "#4b5563", action: { type: "keys", keys: "ctrl+z" } },
@@ -477,7 +478,7 @@ function stepFields(s, i) {
     case "open": return `<div class="row">${inp("path", "ファイル・フォルダのパス")}<button class="btn" type="button" data-browse="${i}" data-q="?any=1" title="ファイルを選ぶ">📄</button><button class="btn" type="button" data-browse="${i}" data-q="?folder=1" title="フォルダを選ぶ">📁</button></div>` +
       `<label class="row" style="font-size:13px"><input type="checkbox" data-s="${i}" data-k="reuse" ${s.reuse !== false ? "checked" : ""}> 開いていれば前に出す（新しく開かない）</label>`;
     case "url": return inp("url", "https://…");
-    case "mute": return `<div class="row"><select data-s="${i}" data-k="device">${opt("speaker", s.device || "speaker", "スピーカー")}${opt("mic", s.device, "マイク")}</select>
+    case "mute": return `<div class="row"><select data-s="${i}" data-k="device">${opt("speaker", s.device || "speaker", "スピーカー")}${opt("mic", s.device, "マイク")}${opt("allmic", s.device, "すべてのマイク（通話用）")}</select>
       <select data-s="${i}" data-k="mode">${opt("toggle", s.mode || "toggle", "切り替え")}${opt("on", s.mode, "ミュートする")}${opt("off", s.mode, "解除する")}</select></div>`;
     case "powershell": return `<textarea data-s="${i}" data-k="command" rows="2" placeholder="PowerShell のコマンド">${esc(s.command)}</textarea>`;
     case "window": return `<div class="row"><select data-s="${i}" data-k="op">${Object.entries(WIN_OPS).filter(([k]) => k !== "custom").map(([k, v]) => opt(k, s.op || "left", v)).join("")}</select>` +
@@ -1575,13 +1576,13 @@ function syncNote(b) {
   let src = null;
   if (a.type === "audiodev" && a.mode !== "cycle") return `🔄 このデバイスが今の${a.flow === "in" ? "入力" : "出力"}先の時は状態2の見た目になります（状態2を設定しなければ緑）。PC のサウンド設定で切り替えても追従します。`;
   if (b.sync) src = b.sync === "mic" || b.sync === "speaker" ? b.sync : null;
-  else if (a.type === "mute") src = a.device === "mic" ? "mic" : "speaker";
+  else if (a.type === "mute") src = ["mic", "allmic"].includes(a.device) ? a.device : "speaker";
   else if (a.type === "keys" && (a.keys || "").trim() === "volume_mute") src = "speaker";
   else if (a.type === "obs" && ["stream", "record", "scene", "mute"].includes(a.op)) {
     const what = { stream: "配信中かどうか（状態2 = 配信中）", record: "録画中かどうか（状態2 = 録画中）", scene: "そのシーンを表示中かどうか（状態2 = 表示中）", mute: "その音声がミュート中かどうか（状態2 = ミュート中）" }[a.op];
     return `🔄 表示は OBS の${what}と自動で同期します。OBS 側で操作しても端末の表示が追従します。`;
   }
-  return src ? `🔄 表示は PC の実際の${src === "mic" ? "マイク" : "スピーカー"}のミュート状態と自動で同期します（状態1 = 音あり、状態2 = ミュート中）。PC 側で切り替えても端末の表示が追従します。` : "";
+  return src ? `🔄 表示は PC の実際の${src === "mic" ? "マイク" : src === "allmic" ? "マイク（全部ミュートで状態2）" : "スピーカー"}のミュート状態と自動で同期します（状態1 = 音あり、状態2 = ミュート中）。PC 側で切り替えても端末の表示が追従します。` : "";
 }
 
 const appOptions = id => `<datalist id="${id}">${apps.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>`;
@@ -1614,7 +1615,8 @@ function actionHtml(a) {
       `<div class="keyhelp">ファイルはそのファイルに関連付けられたアプリ（Excel・PDF ビューアなど）で、フォルダはエクスプローラーで開きます。開いているかどうかは、フォルダはエクスプローラーの場所、ファイルはウィンドウのタイトル（ファイル名）で見分けます。<code>%USERPROFILE%\\Desktop</code> のような書き方も使えます。</div>`; break;
     case "url": act = field("URL", `<input data-a="url" value="${esc(a.url)}">`); break;
     case "powershell": act = field("コマンド", `<textarea data-a="command" rows="4">${esc(a.command)}</textarea>`); break;
-    case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${a.device !== "mic" ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク</option></select>`) +
+    case "mute": act = field("対象", `<select data-a="device"><option value="speaker" ${!["mic", "allmic"].includes(a.device) ? "selected" : ""}>スピーカー（PC の音）</option><option value="mic" ${a.device === "mic" ? "selected" : ""}>マイク（既定のマイクだけ）</option><option value="allmic" ${a.device === "allmic" ? "selected" : ""}>すべてのマイク（LINE・Discord・Teams などの通話用）</option></select>`) +
+      (a.device === "allmic" ? `<div class="keyhelp">PC につながっているマイクを全部まとめてミュートします。通話アプリがどのマイクを使っていても相手に声が届かなくなります（アプリ側のミュート表示は変わりません）。</div>` : "") +
       field("動き", `<select data-a="mode"><option value="toggle" ${!a.mode || a.mode === "toggle" ? "selected" : ""}>切り替え</option><option value="on" ${a.mode === "on" ? "selected" : ""}>ミュートする</option><option value="off" ${a.mode === "off" ? "selected" : ""}>ミュート解除</option></select>`) +
       `<div class="keyhelp">トグルにすると、表示が PC の実際のミュート状態と自動で同期します（状態2 = ミュート中）。</div>`; break;
     case "audiodev": {

@@ -219,9 +219,9 @@ function Get-SyncSource($btn) {
     $a = $btn.action
     if ($a.type -eq 'audiodev' -and $a.mode -ne 'cycle' -and $a.id) { return "audiodev:$(if ($a.flow -eq 'in') { 1 } else { 0 }):$($a.id)" }
     if (-not $btn.toggle) { return $null }
-    if ($btn.sync) { if ($btn.sync -in 'speaker', 'mic') { return [string]$btn.sync } else { return $null } }
+    if ($btn.sync) { if ($btn.sync -in 'speaker', 'mic', 'allmic') { return [string]$btn.sync } else { return $null } }
     $a = $btn.action
-    if ($a.type -eq 'mute') { if ($a.device -eq 'mic') { return 'mic' } else { return 'speaker' } }
+    if ($a.type -eq 'mute') { if ($a.device -in 'mic', 'allmic') { return [string]$a.device } else { return 'speaker' } }
     if ($a.type -eq 'keys' -and ([string]$a.keys).Trim() -eq 'volume_mute') { return 'speaker' }
     # OBS: 状態2 = 配信中 / 録画中 / そのシーンを表示中 / ミュート中
     if ($a.type -eq 'obs') {
