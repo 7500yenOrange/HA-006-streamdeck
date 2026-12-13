@@ -120,18 +120,24 @@ class Trackpad {
         stopInertia();
         for (int k = 0; k < ptrs.size(); k++) {
             Ptr pt = ptrs.valueAt(k);
-            if (pt.zone == 1 && pt.key == 3) act.send("MB l up");
-            if (pt.zone == 1 && pt.key == 4) act.send("MB r up");
+            if (pt.zone == 1 && pt.key == 3) out("MB l up");
+            if (pt.zone == 1 && pt.key == 4) out("MB r up");
         }
         ptrs.clear();
         padIds.clear();
-        if (dragging) act.send("MB l up");
-        if (altHeld) act.send("KUP alt");
-        if (pendingClick) act.send("MB l click");
+        if (dragging) out("MB l up");
+        if (altHeld) out("KUP alt");
+        if (pendingClick) out("MB l click");
         dragging = altHeld = pendingClick = false;
     }
 
     void haptic(int kind) { v.performHapticFeedback(kind); }
+
+    // PC へ送る (動作確認用に adb logcat -s DeckTP で見られる。カーソル移動は多いので出さない)
+    void out(String s) {
+        act.send(s);
+        if (!s.startsWith("M ")) android.util.Log.d("DeckTP", s);
+    }
 
     // ================= パッド =================
     final ArrayList<Integer> padIds = new ArrayList<Integer>();
@@ -145,7 +151,7 @@ class Trackpad {
     long gLabelUntil;
     static final long TAP_WIN = 200;    // 1 回目のタップのクリックを待つ時間 (2 回目でドラッグ / ダブルクリック)
 
-    void label(String s) { gLabel = s; gLabelUntil = SystemClock.uptimeMillis() + 900; v.postInvalidateDelayed(950); }
+    void label(String s) { android.util.Log.d("DeckTP", "[" + s + "] fingers=" + padIds.size()); gLabel = s; gLabelUntil = SystemClock.uptimeMillis() + 900; v.postInvalidateDelayed(950); }
 
     void centroid() {
         float sx = 0, sy = 0;
@@ -172,6 +178,7 @@ class Trackpad {
         if (padIds.isEmpty()) {
             stopInertia();
             padMax = 0; gMode = G_NONE; moved = false; swipeFired = false; seqT0 = now;
+            wAccV = wAccH = zAcc = 0;
             tapDragCand = pendingClick && now - lastTapUpT < TAP_WIN + 50 && Math.hypot(pt.x - lastTapX, pt.y - lastTapY) < 70 * dens;
             if (tapDragCand) { v.removeCallbacks(clickRun); pendingClick = false; }
             else if (pendingClick) { v.removeCallbacks(clickRun); clickRun.run(); }
@@ -180,6 +187,7 @@ class Trackpad {
         } else v.removeCallbacks(holdRun);
         padIds.add(id);
         padMax = Math.max(padMax, padIds.size());
+        android.util.Log.d("DeckTP", "down fingers=" + padIds.size());
         resetRefs(now);
     }
 
@@ -192,7 +200,7 @@ class Trackpad {
         float ct = (float) Math.hypot(cx - phCx, cy - phCy);
         if (!moved && ct > 9 * dens) { moved = true; v.removeCallbacks(holdRun); }
         if (n == 1 && padMax == 1) {
-            if (moved && tapDragCand && !dragging) { dragging = true; act.send("MB l down"); label("ドラッグ"); }
+            if (moved && tapDragCand && !dragging) { dragging = true; out("MB l down"); label("ドラッグ"); }
             if (moved || dragging) moveCursor(dx, dy, dt);
         } else if (n == 2 && gMode != G_SWIPE3 && gMode != G_SWIPE4) {
             if (gMode == G_NONE) {
@@ -209,8 +217,8 @@ class Trackpad {
             else if (gMode == G_PINCH && refDist > 1 && dist > 1) {
                 zAcc += (float) (Math.log(dist / refDist) / Math.log(1.13));
                 refDist = dist;
-                while (zAcc >= 1) { act.send("MZ 120"); zAcc -= 1; }
-                while (zAcc <= -1) { act.send("MZ -120"); zAcc += 1; }
+                while (zAcc >= 1) { out("MZ 120"); zAcc -= 1; }
+                while (zAcc <= -1) { out("MZ -120"); zAcc += 1; }
             }
         } else if (n >= 3) {
             swX += dx; swY += dy;
@@ -224,15 +232,16 @@ class Trackpad {
         float gain = 1.0f * opt("speed") * (1f + Math.min(3f, Math.max(0f, speed - 0.3f) * 2f));
         accX += dx * gain; accY += dy * gain;
         int ix = (int) accX, iy = (int) accY;
-        if (ix != 0 || iy != 0) { accX -= ix; accY -= iy; act.send("M " + ix + " " + iy); }
+        if (ix != 0 || iy != 0) { accX -= ix; accY -= iy; out("M " + ix + " " + iy); }
     }
 
     // 2 本指: 指と一緒に中身が動く向き (Windows のタッチパッドの既定と同じ)
+    // ホイールは 1 目盛り (120) 単位で送る (細かい値だと動かないアプリが多い)。指 約 35px で 1 目盛り
     void scroll(float dx, float dy, float dt) {
-        float k = 2.4f / dens * opt("scroll");
+        float k = 120f / 35f / dens * opt("scroll");
         wAccV += dy * k; wAccH += -dx * k;
-        int a = (int) wAccV, b = (int) wAccH;
-        if (a != 0 || b != 0) { wAccV -= a; wAccH -= b; act.send("MW " + a + " " + b); }
+        int a = (int) (wAccV / 120) * 120, b = (int) (wAccH / 120) * 120;
+        if (a != 0 || b != 0) { wAccV -= a; wAccH -= b; out("MW " + a + " " + b); }
         velV = velV * 0.6f + dy / dt * 0.4f;
         velH = velH * 0.6f + dx / dt * 0.4f;
     }
@@ -254,31 +263,27 @@ class Trackpad {
             gMode = n >= 4 ? G_SWIPE4 : G_SWIPE3;
             swipeH = Math.abs(swX) > Math.abs(swY);
             if (!swipeH) {
-                if (swY < 0) { act.send("KK win+tab"); label("タスクビュー"); }
-                else { act.send("KK win+d"); label("デスクトップ"); }
+                if (swY < 0) { out("KK win+tab"); label("タスクビュー"); }
+                else { out("KK win+d"); label("デスクトップ"); }
                 swipeFired = true;
             } else if (gMode == G_SWIPE3) {
-                act.send("KD alt"); altHeld = true;
-                act.send(swX > 0 ? "KK tab" : "KK shift+tab");
+                out("KD alt"); altHeld = true;
+                out(swX > 0 ? "KK tab" : "KK shift+tab");
                 label("アプリ切替");
             } else {
-                act.send(swX > 0 ? "KK ctrl+win+right" : "KK ctrl+win+left");
+                out(swX > 0 ? "KK ctrl+win+right" : "KK ctrl+win+left");
                 label("デスクトップ切替");
             }
             swX = 0;
             haptic(HapticFeedbackConstants.VIRTUAL_KEY);
             return;
         }
-        if (!swipeH) return;
-        if (gMode == G_SWIPE3 && altHeld) {
-            float step = 100 * dens;
-            while (swX > step) { act.send("KK tab"); swX -= step; haptic(HapticFeedbackConstants.VIRTUAL_KEY); }
-            while (swX < -step) { act.send("KK shift+tab"); swX += step; haptic(HapticFeedbackConstants.VIRTUAL_KEY); }
-        } else if (gMode == G_SWIPE4 && Math.abs(swX) > 150 * dens) {
-            act.send(swX > 0 ? "KK ctrl+win+right" : "KK ctrl+win+left");
-            swX = 0;
-            haptic(HapticFeedbackConstants.VIRTUAL_KEY);
-        }
+        // 3 本指で左右: 普通に払えば 1 つ前のアプリへ。そのまま大きく動かし続けた時だけ次々に選ぶ (パッド幅の 3 割ごと)
+        // 4 本指 (仮想デスクトップ) は 1 回の操作で 1 つだけ動く
+        if (!swipeH || gMode != G_SWIPE3 || !altHeld) return;
+        float step = Math.max(160 * dens, pad.width() * 0.3f);
+        while (swX > step) { out("KK tab"); swX -= step; haptic(HapticFeedbackConstants.VIRTUAL_KEY); }
+        while (swX < -step) { out("KK shift+tab"); swX += step; haptic(HapticFeedbackConstants.VIRTUAL_KEY); }
     }
 
     void padUp(int id, Ptr pt, long now) {
@@ -286,15 +291,15 @@ class Trackpad {
         if (!padIds.isEmpty()) { resetRefs(now); return; }
         v.removeCallbacks(holdRun);
         long dur = now - seqT0;
-        if (dragging) { act.send("MB l up"); dragging = false; }
-        else if (altHeld) { act.send("KUP alt"); altHeld = false; }
+        if (dragging) { out("MB l up"); dragging = false; }
+        else if (altHeld) { out("KUP alt"); altHeld = false; }
         else if (!moved && gMode == G_NONE && dur < 300) {
             if (padMax == 1) {
-                if (tapDragCand) { act.send("MB l dbl"); lastTapUpT = 0; }   // 2 回タップ = ダブルクリック
+                if (tapDragCand) { out("MB l dbl"); lastTapUpT = 0; }   // 2 回タップ = ダブルクリック
                 else { pendingClick = true; lastTapUpT = now; lastTapX = pt.x; lastTapY = pt.y; v.postDelayed(clickRun, TAP_WIN); }
-            } else if (padMax == 2) { act.send("MB r click"); label("右クリック"); }
-            else if (padMax == 3) { act.send("MB m click"); label("中クリック"); }
-            else { act.send("KK win+a"); label("通知センター"); }
+            } else if (padMax == 2) { out("MB r click"); label("右クリック"); }
+            else if (padMax == 3) { out("MB m click"); label("中クリック"); }
+            else { out("KK win+a"); label("通知センター"); }
         } else if (gMode == G_SCROLL && now - lastMoveT < 60 && (Math.abs(velV) > 0.3f * dens || Math.abs(velH) > 0.3f * dens)) {
             v.removeCallbacks(inertiaRun);
             v.postDelayed(inertiaRun, 16);
@@ -304,7 +309,7 @@ class Trackpad {
     }
 
     final Runnable clickRun = new Runnable() {
-        public void run() { if (pendingClick) { pendingClick = false; act.send("MB l click"); } }
+        public void run() { if (pendingClick) { pendingClick = false; out("MB l click"); } }
     };
 
     // 1 本指で動かさずに長押し → ドラッグ開始 (離すまでボタンを押したまま)
@@ -312,7 +317,7 @@ class Trackpad {
         public void run() {
             if (padIds.size() == 1 && padMax == 1 && !moved && !dragging) {
                 dragging = true;
-                act.send("MB l down");
+                out("MB l down");
                 haptic(HapticFeedbackConstants.LONG_PRESS);
                 label("ドラッグ");
                 v.invalidate();
@@ -323,14 +328,14 @@ class Trackpad {
     // ================= 下の段 =================
     void barDown(int k) {
         haptic(HapticFeedbackConstants.VIRTUAL_KEY);
-        if (k == 3) act.send("MB l down");
-        else if (k == 4) act.send("MB r down");
+        if (k == 3) out("MB l down");
+        else if (k == 4) out("MB r down");
     }
 
     void barUp(Ptr pt) {
         int k = pt.key;
-        if (k == 3) act.send("MB l up");
-        else if (k == 4) act.send("MB r up");
+        if (k == 3) out("MB l up");
+        else if (k == 4) out("MB r up");
         else if (!bar[k].contains(pt.x, pt.y)) return;
         else if (k == 0 || k == 1) { reset(); v.turnPage(k == 0 ? -1 : 1); }
         else if (k == 2) { kbOn = !kbOn; lastKana = lastAbc = null; }
@@ -423,7 +428,7 @@ class Trackpad {
         if (v.equals("ENTER")) { funcKey(K_ENTER); return; }
         String s = up && k.alt != null ? k.alt : v;
         if (!up && s.length() == 1 && Character.isLetter(s.charAt(0)) && (shift || caps)) s = s.toUpperCase();
-        act.send("KU " + s);
+        out("KU " + s);
         if (shift && !caps) shift = false;
     }
 
@@ -495,24 +500,24 @@ class Trackpad {
     void funcKey(int key) {
         lastKana = lastAbc = null;
         switch (key) {
-            case K_LEFT: act.send("KK left"); break;
-            case K_RIGHT: act.send("KK right"); break;
-            case K_ESC: act.send("KK esc"); break;
+            case K_LEFT: out("KK left"); break;
+            case K_RIGHT: out("KK right"); break;
+            case K_ESC: out("KK esc"); break;
             case K_MODE: mode = (mode + 1) % 3; break;
-            case K_BS: act.send("KK backspace"); break;
-            case K_SPACE: act.send("KK space"); break;
-            case K_ENTER: act.send("KK enter"); break;
+            case K_BS: out("KK backspace"); break;
+            case K_SPACE: out("KK space"); break;
+            case K_ENTER: out("KK enter"); break;
         }
     }
 
     void typeChar(String s) {
         if (mode == 0) {
             String r = ROMA.get(s);
-            if (r == null) { act.send("KU " + s); lastKana = null; return; }
-            act.send("KR " + r);
+            if (r == null) { out("KU " + s); lastKana = null; return; }
+            out("KR " + r);
             lastKana = s;
         } else {
-            act.send("KU " + s);
+            out("KU " + s);
             lastAbc = s;
         }
     }
@@ -524,8 +529,8 @@ class Trackpad {
                 int i = cyc.indexOf(lastKana);
                 if (i < 0) continue;
                 String n = cyc.substring((i + 1) % cyc.length(), (i + 1) % cyc.length() + 1);
-                act.send("KK backspace");
-                act.send("KR " + ROMA.get(n));
+                out("KK backspace");
+                out("KR " + ROMA.get(n));
                 lastKana = n;
                 return;
             }

@@ -332,7 +332,16 @@ function Receive-DeckJobs($writer) {
 #   M dx dy / MB l|r|m down|up|click|dbl / MW 縦 横 / MZ 量 (Ctrl+ホイール)
 #   KK キー (例 win+tab) / KD・KUP キー (押したまま・離す: alt/shift/ctrl/win) / KR ローマ字 (IME で入力) / KU 文字 (そのまま入力)
 $script:TpHeld = @{}   # 押したままのボタン・キー (切断時に離す)
-function Invoke-TrackpadLine([string]$line, [string[]]$parts) {
+$script:VdWarned = [DateTime]::MinValue
+function Invoke-TrackpadLine([string]$line, [string[]]$parts, $writer) {
+    # 4 本指の左右 (仮想デスクトップ切替): デスクトップが 1 つしかないと何も起きないので知らせる
+    if ($parts[0] -ceq 'KK' -and $line -match '^KK ctrl\+win\+(left|right)$') {
+        $ids = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops' -ErrorAction SilentlyContinue).VirtualDesktopIDs
+        if ((-not $ids -or $ids.Length -le 16) -and ([DateTime]::Now - $script:VdWarned).TotalSeconds -gt 5) {
+            $script:VdWarned = [DateTime]::Now
+            Send-Line $writer 'MSG 仮想デスクトップが 1 つだけです (Win+Ctrl+D で追加できます)'
+        }
+    }
     switch -CaseSensitive ($parts[0]) {
         'M' { [DeckInput]::MouseMove([int]$parts[1], [int]$parts[2]) }
         'MW' { [DeckInput]::Wheel([int]$parts[1], [int]$parts[2]) }
@@ -359,7 +368,7 @@ function Clear-TrackpadHeld {
 function Invoke-DeckLine([string]$line, $writer) {
     $parts = $line.Split(' ')
     if ($parts[0] -cin 'M', 'MB', 'MW', 'MZ', 'KK', 'KD', 'KUP', 'KR', 'KU') {
-        try { Invoke-TrackpadLine $line $parts } catch { if ($parts[0] -cne 'M') { Write-Warning "[トラックパッド] $($_.Exception.Message)" } }
+        try { Invoke-TrackpadLine $line $parts $writer } catch { if ($parts[0] -cne 'M') { Write-Warning "[トラックパッド] $($_.Exception.Message)" } }
         return
     }
     switch ($parts[0]) {
