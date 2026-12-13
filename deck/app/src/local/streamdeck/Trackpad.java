@@ -28,7 +28,7 @@ class Trackpad {
     final MainActivity.DeckView v;
     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     final RectF pad = new RectF(), kb = new RectF(), t = new RectF();
-    final RectF[] bar = new RectF[5];   // 0 ◀  1 ▶  2 ⌨  3 左クリック  4 右クリック
+    final RectF[] bar = new RectF[7];   // 0 ◀  1 ▶  2 ⌨  3 左クリック  4 右クリック  5 アプリ切替  6 タスクビュー
     boolean kbOn;
     int mode;                           // キーボード: 0 かな / 1 英字 / 2 数字
     float dens = 1f;
@@ -54,8 +54,10 @@ class Trackpad {
         bar[0].set(0, y, u, H);
         bar[1].set(u, y, 2 * u, H);
         bar[2].set(2 * u, y, 3 * u, H);
-        bar[3].set(3 * u, y, 5.5f * u, H);
-        bar[4].set(5.5f * u, y, W, H);
+        bar[5].set(3 * u, y, 4 * u, H);
+        bar[6].set(4 * u, y, 5 * u, H);
+        bar[3].set(5 * u, y, 6.5f * u, H);
+        bar[4].set(6.5f * u, y, W, H);
         float kw = W * (mode == 1 ? 0.72f : 0.56f);   // 英字 (QWERTY) はキーが多いので広く
         if (kbOn) { kb.set(0, 0, kw, y); pad.set(kw, 0, W, y); }
         else { kb.setEmpty(); pad.set(0, 0, W, y); }
@@ -167,24 +169,33 @@ class Trackpad {
     }
 
     // 指の本数が変わった: 基準を取り直す (カーソルが飛ばないように)
+    // この端末のパネルは操作中に指が一瞬抜けたり番号が付け替わったりするので、3 本指の移動量 (swX/swY) は消さずに続ける
     void resetRefs(long now) {
         centroid();
         refCx = phCx = cx; refCy = phCy = cy; refDist = phDist = dist;
-        swX = swY = 0;
         lastMoveT = now;
+        lastChangeT = now;
     }
+    long lastChangeT;   // 指の本数・番号が最後に変わった時刻 (直後は指の間隔が乱れるのでピンチを判定しない)
+
+    // パッド右端の帯: 1 本指でなぞるとスクロール (2 本指を認識しにくいパネル向け)
+    float stripLeft() { return pad.right - Math.max(56 * dens, pad.width() * 0.1f); }
+    boolean edgeScroll;
+    long lastDownT;
 
     void padDown(int id, Ptr pt, long now) {
         if (padIds.isEmpty()) {
             stopInertia();
             padMax = 0; gMode = G_NONE; moved = false; swipeFired = false; seqT0 = now;
-            wAccV = wAccH = zAcc = 0;
-            tapDragCand = pendingClick && now - lastTapUpT < TAP_WIN + 50 && Math.hypot(pt.x - lastTapX, pt.y - lastTapY) < 70 * dens;
+            wAccV = wAccH = zAcc = swX = swY = 0;
+            edgeScroll = pt.x >= stripLeft();
+            tapDragCand = !edgeScroll && pendingClick && now - lastTapUpT < TAP_WIN + 50 && Math.hypot(pt.x - lastTapX, pt.y - lastTapY) < 70 * dens;
             if (tapDragCand) { v.removeCallbacks(clickRun); pendingClick = false; }
             else if (pendingClick) { v.removeCallbacks(clickRun); clickRun.run(); }
             v.removeCallbacks(holdRun);
-            v.postDelayed(holdRun, 500);
+            if (!edgeScroll) v.postDelayed(holdRun, 500);
         } else v.removeCallbacks(holdRun);
+        lastDownT = now;
         padIds.add(id);
         padMax = Math.max(padMax, padIds.size());
         android.util.Log.d("DeckTP", "down fingers=" + padIds.size());
@@ -199,13 +210,25 @@ class Trackpad {
         refCx = cx; refCy = cy; lastMoveT = now;
         float ct = (float) Math.hypot(cx - phCx, cy - phCy);
         if (!moved && ct > 9 * dens) { moved = true; v.removeCallbacks(holdRun); }
-        if (n == 1 && padMax == 1) {
+        if (padMax == 1 && edgeScroll) {
+            // 右端の帯: 1 本指で縦スクロール (向きは 2 本指と同じ)
+            if (moved) {
+                if (gMode != G_SCROLL) { gMode = G_SCROLL; scrollAxis = 1; label("スクロール"); }
+                scroll(0, dy, dt);
+            }
+        } else if (padMax == 1) {
             if (moved && tapDragCand && !dragging) { dragging = true; out("MB l down"); label("ドラッグ"); }
             if (moved || dragging) moveCursor(dx, dy, dt);
-        } else if (n == 2 && gMode != G_SWIPE3 && gMode != G_SWIPE4) {
-            if (gMode == G_NONE) {
-                float dd = Math.abs(dist - phDist);
-                if (dd > 28 * dens && dd > ct * 1.3f) { gMode = G_PINCH; label("ズーム"); refDist = dist; }
+        } else if (padMax >= 3 || gMode == G_SWIPE3 || gMode == G_SWIPE4) {
+            // 一度 3 本以上になったら、途中で 2 本・1 本に減って見えても 3 本指の操作として続ける
+            swX += dx; swY += dy;
+            swipe(padMax);
+        } else {
+            // 2 本指: 1 本が一瞬抜けても (n = 1) スクロールは続ける。決めるのは 2 本そろってから少し待って
+            //   2 本は一瞬しか見えず、すぐ 1 本に減った時も (パネルが近い指を 1 本にまとめる)、残りの指の動きでスクロールにする
+            if (gMode == G_NONE && now - lastDownT > 60) {
+                float dd = n == 2 && now - lastChangeT > 100 ? Math.abs(dist - phDist) : 0;
+                if (dd > 40 * dens && dd > ct * 2f) { gMode = G_PINCH; label("ズーム"); refDist = dist; }
                 else if (ct > 14 * dens) {
                     gMode = G_SCROLL;
                     float ax = Math.abs(cx - phCx), ay = Math.abs(cy - phCy);
@@ -214,15 +237,12 @@ class Trackpad {
                 }
             }
             if (gMode == G_SCROLL) scroll(scrollAxis == 1 ? 0 : dx, scrollAxis == 2 ? 0 : dy, dt);
-            else if (gMode == G_PINCH && refDist > 1 && dist > 1) {
-                zAcc += (float) (Math.log(dist / refDist) / Math.log(1.13));
+            else if (gMode == G_PINCH && n == 2 && refDist > 1 && dist > 1) {
+                if (now - lastChangeT > 100) zAcc += (float) (Math.log(dist / refDist) / Math.log(1.13));
                 refDist = dist;
                 while (zAcc >= 1) { out("MZ 120"); zAcc -= 1; }
                 while (zAcc <= -1) { out("MZ -120"); zAcc += 1; }
             }
-        } else if (n >= 3) {
-            swX += dx; swY += dy;
-            swipe(n);
         }
     }
 
@@ -339,6 +359,8 @@ class Trackpad {
         else if (!bar[k].contains(pt.x, pt.y)) return;
         else if (k == 0 || k == 1) { reset(); v.turnPage(k == 0 ? -1 : 1); }
         else if (k == 2) { kbOn = !kbOn; lastKana = lastAbc = null; }
+        else if (k == 5) { out("KK alt+tab"); label("アプリ切替"); }   // 1 つ前のアプリへ (3 本指の左右の代わり)
+        else if (k == 6) { out("KK win+tab"); label("タスクビュー"); }
     }
 
     // ================= フリック入力キーボード =================
@@ -580,21 +602,33 @@ class Trackpad {
 
         // ---- パッド ----
         box(cv, pad, g, rad, 0xFF151922, 0xFF2A3242);
+        // 右端のスクロール帯
+        float sl = stripLeft();
+        t.set(sl, pad.top + g * 2, pad.right - g * 2, pad.bottom - g * 2);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(edgeScroll && !padIds.isEmpty() ? 0xFF243049 : 0xFF1B2130);
+        cv.drawRoundRect(t, rad * 0.7f, rad * 0.7f, p);
+        float sw = t.width();
+        text(cv, "▲", t.centerX(), t.top + sw * 0.5f, sw * 0.32f, 0xFF4B5567);
+        text(cv, "▼", t.centerX(), t.bottom - sw * 0.5f, sw * 0.32f, 0xFF4B5567);
+        String[] sv = { "ス", "ク", "ロ", "ー", "ル" };
+        for (int i = 0; i < sv.length; i++) text(cv, sv[i], t.centerX(), t.centerY() + (i - 2) * sw * 0.42f, sw * 0.34f, 0xFF4B5567);
+        float hx = (pad.left + sl) / 2f, hw = sl - pad.left;   // 説明はスクロール帯を除いた所に
         boolean touching = !padIds.isEmpty();
         if (!touching && !v.snapping) {
             float lh = Math.min(pad.height() * 0.07f, m * 0.042f);
             String[] hint = {
                     "1本指: 移動 ・ タップ = クリック ・ 長押し / 2回タップで動かす = ドラッグ",
-                    "2本指: スクロール ・ ピンチ = ズーム ・ タップ = 右クリック",
+                    "2本指 / 右端の帯を1本指: スクロール ・ ピンチ = ズーム ・ 2本指タップ = 右クリック",
                     "3本指: ↑ タスクビュー ・ ↓ デスクトップ ・ ←→ アプリ切替 ・ タップ = 中クリック",
                     "4本指: ←→ 仮想デスクトップ ・ タップ = 通知センター" };
             if (kbOn) hint = new String[] {   // キーボード表示中はパッドが狭いので短く
-                    "1本指: 移動 ・ タップ = クリック", "長押しで動かす = ドラッグ", "2本指: スクロール ・ ピンチ = ズーム",
+                    "1本指: 移動 ・ タップ = クリック", "長押しで動かす = ドラッグ", "2本指 / 右端: スクロール", "ピンチ = ズーム",
                     "2本指タップ = 右クリック", "3本指: ↑↓ 画面 ・ ←→ アプリ切替" };
             float sz = lh;
-            for (String h : hint) sz = Math.min(sz, fitSize(h, pad.width() * 0.9f, lh));   // 全部の行を同じ大きさに
+            for (String h : hint) sz = Math.min(sz, fitSize(h, hw * 0.9f, lh));   // 全部の行を同じ大きさに
             float y0 = pad.centerY() - sz * 1.7f * (hint.length - 1) / 2f;
-            for (int i = 0; i < hint.length; i++) text(cv, hint[i], pad.centerX(), y0 + i * sz * 1.7f, sz, 0xFF4B5567);
+            for (int i = 0; i < hint.length; i++) text(cv, hint[i], hx, y0 + i * sz * 1.7f, sz, 0xFF4B5567);
         }
         // 触れている指
         p.setStyle(Paint.Style.FILL);
@@ -632,10 +666,11 @@ class Trackpad {
             int fill = k == 2 ? (kbOn ? 0xFF1D4ED8 : 0xFF1F2937) : 0xFF252B36;
             box(cv, bar[k], g, rad, down ? 0xFF3B4252 : fill, 0xFF3A4252);
             float sz = bar[k].height() * 0.26f;
-            if (k == 2) {
-                text(cv, "⌨", bar[k].centerX(), bar[k].centerY() - sz * 0.45f, sz * 1.3f, 0xFFFFFFFF);
-                text(cv, kbOn ? "閉じる" : "キーボード", bar[k].centerX(), bar[k].centerY() + sz * 0.95f, fitSize("キーボード", bar[k].width() * 0.8f, sz * 0.62f), 0xFFCBD5E1);
-            } else text(cv, k == 3 ? "左クリック" : "右クリック", bar[k].centerX(), bar[k].centerY(), sz * 0.8f, 0xFFE5E7EB);
+            if (k == 2 || k >= 5) {
+                String icon = k == 2 ? "⌨" : k == 5 ? "⇆" : "▦", name = k == 2 ? (kbOn ? "閉じる" : "キーボード") : k == 5 ? "アプリ切替" : "タスクビュー";
+                text(cv, icon, bar[k].centerX(), bar[k].centerY() - sz * 0.45f, sz * 1.3f, 0xFFFFFFFF);
+                text(cv, name, bar[k].centerX(), bar[k].centerY() + sz * 0.95f, fitSize("タスクビュー", bar[k].width() * 0.8f, sz * 0.62f), 0xFFCBD5E1);
+            } else text(cv, k == 3 ? "左クリック" : "右クリック", bar[k].centerX(), bar[k].centerY(), fitSize("左クリック", bar[k].width() * 0.8f, sz * 0.8f), 0xFFE5E7EB);
         }
     }
 
