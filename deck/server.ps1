@@ -328,8 +328,40 @@ function Receive-DeckJobs($writer) {
     }
 }
 
+# ---------------- トラックパッドページ (マウス・キーボード) ----------------
+#   M dx dy / MB l|r|m down|up|click|dbl / MW 縦 横 / MZ 量 (Ctrl+ホイール)
+#   KK キー (例 win+tab) / KD・KUP キー (押したまま・離す: alt/shift/ctrl/win) / KR ローマ字 (IME で入力) / KU 文字 (そのまま入力)
+$script:TpHeld = @{}   # 押したままのボタン・キー (切断時に離す)
+function Invoke-TrackpadLine([string]$line, [string[]]$parts) {
+    switch -CaseSensitive ($parts[0]) {
+        'M' { [DeckInput]::MouseMove([int]$parts[1], [int]$parts[2]) }
+        'MW' { [DeckInput]::Wheel([int]$parts[1], [int]$parts[2]) }
+        'MZ' { [DeckInput]::Zoom([int]$parts[1]) }
+        'MB' {
+            if ($parts[1] -cnotin 'l', 'r', 'm' -or $parts[2] -cnotin 'down', 'up', 'click', 'dbl') { return }
+            [DeckInput]::MouseButton($parts[1], $parts[2])
+            if ($parts[2] -eq 'down') { $script:TpHeld["m:$($parts[1])"] = $true } elseif ($parts[2] -eq 'up') { $script:TpHeld.Remove("m:$($parts[1])") }
+        }
+        'KK' { [DeckInput]::Keys($line.Substring(3)) }
+        'KD' { if ($parts[1] -in 'alt', 'shift', 'ctrl', 'win') { [DeckInput]::KeyHold($parts[1], $false); $script:TpHeld["k:$($parts[1])"] = $true } }
+        'KUP' { if ($parts[1] -in 'alt', 'shift', 'ctrl', 'win') { [DeckInput]::KeyHold($parts[1], $true); $script:TpHeld.Remove("k:$($parts[1])") } }
+        'KR' { [void][DeckInput]::ImeOn(); [DeckInput]::Romaji($line.Substring(3)) }
+        'KU' { [DeckInput]::Text($line.Substring(3)) }
+    }
+}
+function Clear-TrackpadHeld {
+    foreach ($k in @($script:TpHeld.Keys)) {
+        try { if ($k.StartsWith('m:')) { [DeckInput]::MouseButton($k.Substring(2), 'up') } else { [DeckInput]::KeyHold($k.Substring(2), $true) } } catch { }
+    }
+    $script:TpHeld.Clear()
+}
+
 function Invoke-DeckLine([string]$line, $writer) {
     $parts = $line.Split(' ')
+    if ($parts[0] -cin 'M', 'MB', 'MW', 'MZ', 'KK', 'KD', 'KUP', 'KR', 'KU') {
+        try { Invoke-TrackpadLine $line $parts } catch { if ($parts[0] -cne 'M') { Write-Warning "[トラックパッド] $($_.Exception.Message)" } }
+        return
+    }
     switch ($parts[0]) {
         'PING' { Send-Line $writer 'PONG' }
         'HELLO' { Write-Host "[接続] $($line.Substring(6))" -ForegroundColor Green }
@@ -927,7 +959,7 @@ try {
         $client = $listener.AcceptTcpClient()
         try { Connect-DeckClient $client }
         catch { Write-Host "[切断] $($_.Exception.Message)" -ForegroundColor Yellow }
-        finally { $Shared.DeviceOn = $false; $client.Close(); Write-Host '[切断] 端末アプリとの接続が切れました' -ForegroundColor Yellow }
+        finally { $Shared.DeviceOn = $false; Clear-TrackpadHeld; $client.Close(); Write-Host '[切断] 端末アプリとの接続が切れました' -ForegroundColor Yellow }
     }
 } finally {
     $listener.Stop()

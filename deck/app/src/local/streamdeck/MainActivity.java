@@ -805,6 +805,7 @@ public class MainActivity extends Activity {
             }
 
             if (isYt()) { drawYt(cv); return; }
+            if (isTp()) { tpad().draw(cv); return; }
 
             layoutGrid();
             float w = getWidth() / (float) cols, h = getHeight() / (float) rows, m = Math.min(w, h);
@@ -1393,6 +1394,14 @@ public class MainActivity extends Activity {
             return pg != null && "youtube".equals(pg.optString("type"));
         }
 
+        // ================= トラックパッドページ ("type": "trackpad") → Trackpad.java =================
+        Trackpad tp;
+        Trackpad tpad() { if (tp == null) tp = new Trackpad(MainActivity.this, this); return tp; }
+        boolean isTp() {
+            JSONObject pg = pages().optJSONObject(page);
+            return pg != null && "trackpad".equals(pg.optString("type"));
+        }
+
         void setYt(String json) {
             try {
                 JSONObject o = new JSONObject(json);
@@ -1721,6 +1730,7 @@ public class MainActivity extends Activity {
         int homePage;
 
         void auto(int n) {
+            if (isTp()) return;   // トラックパッドで操作中はアプリを切り替えてもページを変えない
             int cnt = pages().length();
             if (n >= 0 && n < cnt) {
                 if (!autoActive) { homePage = page; autoActive = true; }
@@ -1736,6 +1746,7 @@ public class MainActivity extends Activity {
 
         void goPage(int n) {
             if (n < 0 || n >= pages().length()) return;
+            if (tp != null && isTp() && n != page) tp.reset();
             autoActive = false;
             page = n;
             folderPath.clear();
@@ -1746,6 +1757,7 @@ public class MainActivity extends Activity {
         void turnPage(int d) {
             int n = pages().length();
             if (n < 2) return;
+            if (tp != null && isTp()) tp.reset();   // 押したままのクリック・キーを離してから
             autoActive = false;   // 手動で切り替えたら、その場所に留まる
             page = ((page + d) % n + n) % n;
             folderPath.clear();
@@ -1782,6 +1794,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (swAnim != null && e.getActionMasked() == MotionEvent.ACTION_DOWN) swAnim.end();   // 前のスワイプの動きを終わらせてから
+            if (isTp()) return tpad().onTouch(e);
             if (isYt()) return ytTouch(e);
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {

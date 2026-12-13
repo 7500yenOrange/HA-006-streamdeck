@@ -213,7 +213,7 @@
       <label>背景 <input type="color" id="bg"></label>
       <label><input type="checkbox" id="nav"> 左下にページ切替</label>
       <label title="端末で押した回数をマスの右下に表示。一度も押していないボタンは薄く表示"><input type="checkbox" id="showUsage"> 押した回数</label>
-      <label>このページ <select id="ptype"><option value="">ボタン</option><option value="youtube">YouTube リモコン</option></select></label>
+      <label>このページ <select id="ptype"><option value="">ボタン</option><option value="youtube">YouTube リモコン</option><option value="trackpad">トラックパッド</option></select></label>
       <span class="spacer"></span>
       <button class="btn" id="renamePage">ページ名変更</button>
       <button class="btn danger" id="delPage">ページ削除</button>
@@ -1103,7 +1103,7 @@ function renderSettings() {
   $("orient").value = cfg.orientation || "landscape";
   $("bg").value = /^#[0-9a-f]{6}$/i.test(cfg.background || "") ? cfg.background : "#0b0c10";
   $("nav").checked = cfg.nav !== false;
-  $("ptype").value = page().type === "youtube" ? "youtube" : "";
+  $("ptype").value = ["youtube", "trackpad"].includes(page().type) ? page().type : "";
   $("delPage").disabled = cfg.pages.length < 2;
   renderPageApps();
   renderProfApps();
@@ -1176,6 +1176,27 @@ function renderGrid() {
       <label style="font-size:14px;margin-top:10px;display:flex;gap:8px;align-items:center;color:#e2e8f0"><input type="checkbox" id="ytAuto" ${page().auto !== false ? "checked" : ""}> YouTube の再生が始まったら自動でこのページを表示</label>
       <div style="font-size:12px;color:#94a3b8">YouTube のタブを閉じると元のページに戻ります（一時停止では戻りません）。</div></div>`;
     $("ytAuto").onchange = e => { if (e.target.checked) delete page().auto; else page().auto = false; markDirty(); };
+    $("overflow").textContent = "";
+    return;
+  }
+  if (page().type === "trackpad") {
+    const pg = page(), num = (k, v) => `<input type="number" id="tp_${k}" min="0.2" max="5" step="0.1" value="${pg[k] ?? 1}" style="width:70px">`;
+    g.style.gridTemplateColumns = "1fr"; g.style.gridTemplateRows = "1fr";
+    g.innerHTML = `<div style="color:#cbd5e1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:5%">
+      <div style="font-size:42px">🖱</div><div style="font-size:16px;font-weight:600">トラックパッド</div>
+      <div style="font-size:13px;color:#94a3b8;line-height:1.7">1本指: 移動 / タップ = クリック / 長押し・2回タップして動かす = ドラッグ<br>
+      2本指: スクロール / ピンチ = ズーム / タップ = 右クリック<br>
+      3本指: ↑ タスクビュー / ↓ デスクトップ / ←→ アプリ切替 / タップ = 中クリック<br>
+      4本指: ←→ 仮想デスクトップ / タップ = 通知センター<br>
+      下の段: ◀ ▶ ページ切替 / ⌨ フリック入力キーボード（かな・英字・数字）/ 左クリック・右クリック<br>
+      かなは PC の日本語入力に打ち込まれるので、「変換」で漢字にできます。ボタン配置はありません。</div>
+      <div style="display:flex;gap:18px;margin-top:8px;font-size:14px;color:#e2e8f0">
+        <label>カーソルの速さ ${num("speed")} 倍</label><label>スクロールの速さ ${num("scroll")} 倍</label></div></div>`;
+    for (const k of ["speed", "scroll"]) $("tp_" + k).onchange = e => {
+      const v = Math.max(0.2, Math.min(5, +e.target.value || 1));
+      if (v === 1) delete pg[k]; else pg[k] = v;
+      markDirty();
+    };
     $("overflow").textContent = "";
     return;
   }

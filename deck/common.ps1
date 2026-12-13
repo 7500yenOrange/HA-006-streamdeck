@@ -81,6 +81,96 @@ public static class DeckInput {
         Send(seq);
     }
 
+    // ---- トラックパッド (端末のトラックパッドページ) ----
+    static INPUT Mouse(uint flags, int dx, int dy, int data) {
+        var i = new INPUT(); i.type = 0; i.u.mi.dwFlags = flags; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.mouseData = (uint)data;
+        return i;
+    }
+    // 相対移動だと Windows の「ポインターの精度を高める」の加速が重なって飛びすぎるので、今の位置 + 移動量を絶対座標で送る
+    [StructLayout(LayoutKind.Sequential)] struct PT { public int x, y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    public static void MouseMove(int dx, int dy) {
+        IntPtr old = IntPtr.Zero;
+        try { old = SetThreadDpiAwarenessContext((IntPtr)(-4) /* PER_MONITOR_AWARE_V2: 拡大率の違うモニターでも実際のピクセルで計算 */); } catch { }
+        try { MoveAbs(dx, dy); }
+        finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+    }
+    static void MoveAbs(int dx, int dy) {
+        PT c;
+        if (!GetCursorPos(out c)) { Send(new List<INPUT> { Mouse(0x0001, dx, dy, 0) }); return; }
+        int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);   // 仮想画面 (全モニター)
+        int x = Math.Max(vx, Math.Min(vx + vw - 1, c.x + dx)), y = Math.Max(vy, Math.Min(vy + vh - 1, c.y + dy));
+        int ax = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1)), ay = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
+        Send(new List<INPUT> { Mouse(0x0001 | 0x8000 | 0x4000 /* MOVE | ABSOLUTE | VIRTUALDESK */, ax, ay, 0) });
+    }
+    // b: l / r / m、op: down / up / click / dbl
+    public static void MouseButton(string b, string op) {
+        uint down = b == "r" ? 0x0008u : b == "m" ? 0x0020u : 0x0002u, up = down << 1;
+        var seq = new List<INPUT>();
+        for (int k = 0; k < (op == "dbl" ? 2 : 1); k++) {
+            if (op != "up") seq.Add(Mouse(down, 0, 0, 0));
+            if (op != "down") seq.Add(Mouse(up, 0, 0, 0));
+        }
+        Send(seq);
+    }
+    // ホイール: v = 縦 (正で上へ)、h = 横 (正で右へ)。120 で 1 目盛り (細かい値で滑らかに)
+    public static void Wheel(int v, int h) {
+        var seq = new List<INPUT>();
+        if (v != 0) seq.Add(Mouse(0x0800, 0, 0, v));
+        if (h != 0) seq.Add(Mouse(0x1000, 0, 0, h));
+        if (seq.Count > 0) Send(seq);
+    }
+    // ピンチ = Ctrl + ホイール (ブラウザ・画像ビューアなどの拡大縮小)
+    public static void Zoom(int v) {
+        bool held = (GetAsyncKeyState(0x11) & 0x8000) != 0;
+        var seq = new List<INPUT>();
+        if (!held) seq.Add(Key(0x11, false));
+        seq.Add(Mouse(0x0800, 0, 0, v));
+        if (!held) seq.Add(Key(0x11, true));
+        Send(seq);
+    }
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    public static void KeyHold(string name, bool up) { Send(new List<INPUT> { Key(Vk(name.Trim()), up) }); }
+
+    // ローマ字を日本語入力 (IME) にそのまま打ち込む (端末のフリック入力。変換は PC の IME で)
+    [DllImport("user32.dll")] static extern short VkKeyScanW(char c);
+    public static void Romaji(string s) {
+        var seq = new List<INPUT>();
+        foreach (char c in s) {
+            short r = VkKeyScanW(c);
+            if (r == -1) continue;
+            ushort vk = (ushort)(r & 0xFF); bool sh = (r & 0x100) != 0;
+            if (sh) seq.Add(Key(0x10, false));
+            seq.Add(Key(vk, false)); seq.Add(Key(vk, true));
+            if (sh) seq.Add(Key(0x10, true));
+        }
+        if (seq.Count > 0) Send(seq);
+    }
+    [StructLayout(LayoutKind.Sequential)] struct RECTX { public int l, t, r, b; }
+    [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO { public int cbSize, flags; public IntPtr active, focus, capture, menuOwner, moveSize, caret; public RECTX rc; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO gi);
+    [DllImport("imm32.dll")] static extern IntPtr ImmGetDefaultIMEWnd(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr res);
+    static IntPtr ImeCtl(IntPtr ime, int cmd, int val) {
+        IntPtr r;
+        SendMessageTimeout(ime, 0x283 /* WM_IME_CONTROL */, (IntPtr)cmd, (IntPtr)val, 2 /* ABORTIFHUNG */, 200, out r);
+        return r;
+    }
+    // 前面のアプリの日本語入力をオン (ひらがな) にする。オンにできたら true
+    public static bool ImeOn() {
+        IntPtr fg = GetForegroundWindow();
+        var gi = new GUITHREADINFO(); gi.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        IntPtr target = GetGUIThreadInfo(GetWindowThreadProcessId(fg, IntPtr.Zero), ref gi) && gi.focus != IntPtr.Zero ? gi.focus : fg;
+        IntPtr ime = ImmGetDefaultIMEWnd(target);
+        if (ime == IntPtr.Zero) return false;
+        if (ImeCtl(ime, 5 /* GETOPENSTATUS */, 0) == IntPtr.Zero) ImeCtl(ime, 6 /* SETOPENSTATUS */, 1);
+        int cm = (int)ImeCtl(ime, 1 /* GETCONVERSIONMODE */, 0);
+        if ((cm & 1) == 0) ImeCtl(ime, 2 /* SETCONVERSIONMODE */, 0x19);   // 半角英数 → ひらがな (ローマ字入力)
+        return true;
+    }
+
     static void Send(List<INPUT> seq) {
         var a = seq.ToArray();
         uint r = SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
