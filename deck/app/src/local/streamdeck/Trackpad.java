@@ -56,8 +56,10 @@ class Trackpad {
         bar[2].set(2 * u, y, 3 * u, H);
         bar[3].set(3 * u, y, 5.5f * u, H);
         bar[4].set(5.5f * u, y, W, H);
-        if (kbOn) { kb.set(0, 0, W * 0.56f, y); pad.set(W * 0.56f, 0, W, y); }
+        float kw = W * (mode == 1 ? 0.72f : 0.56f);   // 英字 (QWERTY) はキーが多いので広く
+        if (kbOn) { kb.set(0, 0, kw, y); pad.set(kw, 0, W, y); }
         else { kb.setEmpty(); pad.set(0, 0, W, y); }
+        if (kbOn && mode == 1) layoutQwerty();
     }
 
     // ================= タッチ =================
@@ -341,11 +343,6 @@ class Trackpad {
             { "た", "ち", "つ", "て", "と" }, { "な", "に", "ぬ", "ね", "の" }, { "は", "ひ", "ふ", "へ", "ほ" },
             { "ま", "み", "む", "め", "も" }, { "や", "「", "ゆ", "」", "よ" }, { "ら", "り", "る", "れ", "ろ" },
             null, { "わ", "を", "ん", "ー", null }, { "、", "。", "？", "！", null } };
-    static final String[][] ABC = {
-            { "@", "-", "_", "/", ":" }, { "a", "b", "c", null, null }, { "d", "e", "f", null, null },
-            { "g", "h", "i", null, null }, { "j", "k", "l", null, null }, { "m", "n", "o", null, null },
-            { "p", "q", "r", "s", null }, { "t", "u", "v", null, null }, { "w", "x", "y", "z", null },
-            null, { "'", "\"", "(", ")", null }, { ".", ",", "?", "!", null } };
     static final String[][] NUM = {
             { "1", "+", "-", "*", "/" }, { "2", "=", "<", ">", "%" }, { "3", "(", ")", "[", "]" },
             { "4", "#", "$", "&", "^" }, { "5", ":", ";", "'", "\"" }, { "6", "~", "|", "\\", "`" },
@@ -372,12 +369,72 @@ class Trackpad {
 
     String lastKana, lastAbc;   // ゛゜小 / a/A で直前の文字を変えるため
 
-    String[][] layoutChars() { return mode == 0 ? KANA : mode == 1 ? ABC : NUM; }
+    String[][] layoutChars() { return mode == 0 ? KANA : NUM; }
+
+    // ---- 英字: QWERTY 配列 (キー番号 300〜) ----
+    static class QKey { final String lab, val, alt; final RectF r = new RectF(); QKey(String l, String v, String a) { lab = l; val = v; alt = a; } }
+    final ArrayList<QKey> qkeys = new ArrayList<QKey>();
+    boolean shift, caps;
+    long shiftAt;
+    static final int K_Q = 300;
+
+    void layoutQwerty() {
+        qkeys.clear();
+        float w = kb.width() / 10f, h = kb.height() / 4f, x0 = kb.left, y0 = kb.top;
+        String top = "qwertyuiop", nums = "1234567890";
+        for (int i = 0; i < 10; i++) addQ(top.substring(i, i + 1), top.substring(i, i + 1), nums.substring(i, i + 1), x0 + i * w, y0, w, h);   // 上にはじくと数字
+        String mid = "asdfghjkl", midAlt = "@#$&*-+()";
+        for (int i = 0; i < 9; i++) addQ(mid.substring(i, i + 1), mid.substring(i, i + 1), midAlt.substring(i, i + 1), x0 + (i + 0.5f) * w, y0 + h, w, h);
+        addQ("⇧", "SHIFT", null, x0, y0 + 2 * h, 1.5f * w, h);
+        String low = "zxcvbnm", lowAlt = "_\"':;!?";
+        for (int i = 0; i < 7; i++) addQ(low.substring(i, i + 1), low.substring(i, i + 1), lowAlt.substring(i, i + 1), x0 + (1.5f + i) * w, y0 + 2 * h, w, h);
+        addQ("⌫", "BS", null, x0 + 8.5f * w, y0 + 2 * h, 1.5f * w, h);
+        float y3 = y0 + 3 * h, x = x0;
+        String[][] row = { { "ABC", "MODE", null, "1.5" }, { "←", "LEFT", null, "1" }, { ",", ",", "/", "1" }, { "空白", " ", null, "3" },
+                { ".", ".", "~", "1" }, { "→", "RIGHT", null, "1" }, { "⏎", "ENTER", null, "1.5" } };
+        for (String[] k : row) { float kw2 = Float.parseFloat(k[3]) * w; addQ(k[0], k[1], k[2], x, y3, kw2, h); x += kw2; }
+    }
+
+    void addQ(String lab, String val, String alt, float x, float y, float w, float h) {
+        QKey k = new QKey(lab, val, alt);
+        k.r.set(x, y, x + w, y + h);
+        qkeys.add(k);
+    }
+
+    QKey qkey(int key) { int i = key - K_Q; return i >= 0 && i < qkeys.size() ? qkeys.get(i) : null; }
+
+    static boolean isRepeatQ(QKey k) { return k != null && (k.val.equals("BS") || k.val.equals("LEFT") || k.val.equals("RIGHT")); }
+
+    // QWERTY のキーを押した (上にはじいた時は数字・記号)
+    void pressQ(QKey k, boolean up) {
+        String v = k.val;
+        if (v.equals("SHIFT")) {
+            long now = SystemClock.uptimeMillis();
+            if (caps) { caps = shift = false; }
+            else if (shift && now - shiftAt < 350) caps = true;   // 2 回続けて押すと大文字固定
+            else shift = !shift;
+            shiftAt = now;
+            return;
+        }
+        if (v.equals("MODE")) { funcKey(K_MODE); return; }
+        if (v.equals("BS")) { funcKey(K_BS); return; }
+        if (v.equals("LEFT")) { funcKey(K_LEFT); return; }
+        if (v.equals("RIGHT")) { funcKey(K_RIGHT); return; }
+        if (v.equals("ENTER")) { funcKey(K_ENTER); return; }
+        String s = up && k.alt != null ? k.alt : v;
+        if (!up && s.length() == 1 && Character.isLetter(s.charAt(0)) && (shift || caps)) s = s.toUpperCase();
+        act.send("KU " + s);
+        if (shift && !caps) shift = false;
+    }
 
     float keyW() { return kb.width() / 5f; }
     float keyH() { return kb.height() / 4f; }
 
     int keyAt(float x, float y) {
+        if (mode == 1) {
+            for (int i = 0; i < qkeys.size(); i++) if (qkeys.get(i).r.contains(x, y)) return K_Q + i;
+            return -1;
+        }
         int c = (int) ((x - kb.left) / keyW()), r = (int) ((y - kb.top) / keyH());
         c = Math.max(0, Math.min(4, c)); r = Math.max(0, Math.min(3, r));
         if (c == 0) return K_LEFT + r;
@@ -403,7 +460,7 @@ class Trackpad {
 
     void keyDown(Ptr pt) {
         haptic(HapticFeedbackConstants.VIRTUAL_KEY);
-        if (pt.key == K_BS || pt.key == K_LEFT || pt.key == K_RIGHT) { repeatPtr = pt; v.removeCallbacks(repeatRun); v.postDelayed(repeatRun, 450); }
+        if (pt.key == K_BS || pt.key == K_LEFT || pt.key == K_RIGHT || isRepeatQ(qkey(pt.key))) { repeatPtr = pt; v.removeCallbacks(repeatRun); v.postDelayed(repeatRun, 450); }
     }
 
     Ptr repeatPtr;
@@ -413,7 +470,8 @@ class Trackpad {
             Ptr pt = repeatPtr;
             if (pt == null || ptrs.indexOfValue(pt) < 0) return;
             pt.repeated = true;
-            funcKey(pt.key);
+            QKey q = qkey(pt.key);
+            if (q != null) pressQ(q, false); else funcKey(pt.key);
             v.postDelayed(this, 70);
         }
     };
@@ -422,6 +480,11 @@ class Trackpad {
         if (pt == repeatPtr) { v.removeCallbacks(repeatRun); repeatPtr = null; }
         int key = pt.key;
         if (key < 0) return;
+        if (key >= K_Q) {
+            QKey q = qkey(key);
+            if (q != null && !pt.repeated) pressQ(q, qUp(pt, q));
+            return;
+        }
         if (key >= 100) { if (!pt.repeated) funcKey(key); return; }
         String[] chars = layoutChars()[key];
         if (chars == null) { modifyLast(); return; }
@@ -466,13 +529,11 @@ class Trackpad {
                 lastKana = n;
                 return;
             }
-        } else if (mode == 1 && lastAbc != null && Character.isLetter(lastAbc.charAt(0))) {
-            String n = Character.isUpperCase(lastAbc.charAt(0)) ? lastAbc.toLowerCase() : lastAbc.toUpperCase();
-            act.send("KK backspace");
-            act.send("KU " + n);
-            lastAbc = n;
         }
     }
+
+    // QWERTY のキーを上にはじいたか (数字・記号を入力)
+    boolean qUp(Ptr pt, QKey q) { return q.alt != null && pt.y0 - pt.y > q.r.height() * 0.35f && Math.abs(pt.y0 - pt.y) > Math.abs(pt.x - pt.x0); }
 
     // ================= 描画 =================
     void text(Canvas cv, String s, float x, float y, float size, int color) {
@@ -584,12 +645,36 @@ class Trackpad {
             case K_ENTER: return "確定\n改行";
         }
         String[] c = layoutChars()[key];
-        if (c == null) return mode == 0 ? "゛゜小" : mode == 1 ? "a/A" : "";
+        if (c == null) return mode == 0 ? "゛゜小" : "";
         return c[0];
+    }
+
+    void drawQwerty(Canvas cv, float g, float rad) {
+        boolean upper = shift || caps;
+        for (int i = 0; i < qkeys.size(); i++) {
+            QKey k = qkeys.get(i);
+            Ptr held = null;
+            for (int j = 0; j < ptrs.size(); j++) { Ptr pt = ptrs.valueAt(j); if (pt.zone == 2 && pt.key == K_Q + i) held = pt; }
+            boolean letter = k.val.length() == 1 && Character.isLetter(k.val.charAt(0));
+            boolean fn = !letter && k.val.length() > 1;
+            boolean flickUp = held != null && qUp(held, k);
+            int fill = flickUp ? 0xFF2563EB : held != null ? 0xFF475569
+                    : k.val.equals("SHIFT") && caps ? 0xFF1D4ED8 : k.val.equals("SHIFT") && shift ? 0xFF334E7A
+                    : fn ? 0xFF1C222D : 0xFF2B3240;
+            box(cv, k.r, g * 0.45f, rad * 0.55f, fill, 0);
+            float h = k.r.height(), sz = Math.min(k.r.width(), h) * (letter ? 0.5f : 0.36f);
+            String lab = flickUp ? k.alt : letter && upper ? k.lab.toUpperCase() : k.lab;
+            int col = k.val.equals("MODE") ? 0xFF93C5FD : 0xFFFFFFFF;
+            text(cv, lab, k.r.centerX(), k.val.equals("MODE") ? k.r.centerY() - h * 0.1f : k.r.centerY(), fitSize(lab, k.r.width() * 0.8f, sz), col);
+            if (k.val.equals("MODE")) text(cv, "切替", k.r.centerX(), k.r.bottom - h * 0.2f, sz * 0.55f, 0xFF64748B);
+            if (k.alt != null && !flickUp) text(cv, k.alt, k.r.right - k.r.width() * 0.2f, k.r.top + h * 0.2f, h * 0.15f, 0xFF7C8799);   // 上にはじくと入る字
+            if (caps && k.val.equals("SHIFT")) { p.setColor(0xFF93C5FD); cv.drawRect(k.r.centerX() - sz * 0.5f, k.r.bottom - h * 0.2f, k.r.centerX() + sz * 0.5f, k.r.bottom - h * 0.2f + dens * 2, p); }
+        }
     }
 
     void drawKb(Canvas cv, float g, float rad) {
         box(cv, kb, 0, 0, 0xFF0E1117, 0);
+        if (mode == 1) { drawQwerty(cv, g, rad); return; }
         int[] keys = new int[19];
         int n = 0;
         for (int i = 0; i < 12; i++) keys[n++] = i;
