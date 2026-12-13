@@ -1521,25 +1521,25 @@ public class MainActivity extends Activity {
             boolean paused = !has || yt.optBoolean("paused", true);
 
             // ---- 下段: 操作ボタン (左下はページ切替) ----
-            float ch = H * 0.22f, cy0 = H - ch, cw = W / 8f, m = Math.min(cw, ch), rad = m * 0.14f;
-            String[] cmds = { "NAV", "prev", "seek -10", "toggle", "seek 10", "next", "vol -10", "vol 10" };
-            String[] icons = { "", "⏮", "⏪", paused ? "▶" : "❚❚", "⏩", "⏭", "🔉", "🔊" };
-            String[] labels = { "", "前へ", "-10秒", paused ? "再生" : "一時停止", "+10秒", "次へ", "音量 −", "音量 ＋" };
-            for (int k = 0; k < 8; k++) {
-                if (k == 0) {   // 左下 1 マスを半分ずつ ◀ 前 / ▶ 次 のページに
-                    for (int d = 0; d < 2; d++) {
-                        r.set(d * cw / 2f + pad, cy0 + pad, (d + 1) * cw / 2f - pad / 2f, H - pad);
-                        boolean dn = pressedHit == hits.size();
-                        addHit(r, d == 0 ? "NAVPREV" : "NAVNEXT");
-                        drawNav(cv, dn, m * 0.7f, rad * 0.7f, d == 0 ? -1 : 1);
-                    }
-                    continue;
-                }
-                r.set(k * cw + pad, cy0 + pad, (k + 1) * cw - pad, H - pad);
+            // 左下の ◀ ▶ はボタンのページと同じマスの大きさ (列数・行数から)。残りの幅に操作ボタン 7 つ
+            layoutGrid();
+            float gw = W / cols, ch = Math.min(H / rows, H * 0.24f), cy0 = H - ch, gm = Math.min(gw, ch), gap = gm * 0.06f, rad = gm * 0.14f;
+            float m = gm, bx0 = 2 * gw, cw = (W - bx0) / 7f;
+            for (int d = 0; d < 2; d++) {
+                r.set(d * gw + gap, cy0 + gap, (d + 1) * gw - gap, H - gap);
+                boolean dn = pressedHit == hits.size();
+                addHit(r, d == 0 ? "NAVPREV" : "NAVNEXT");
+                drawNav(cv, dn, gm, rad, d == 0 ? -1 : 1);
+            }
+            String[] cmds = { "prev", "seek -10", "toggle", "seek 10", "next", "vol -10", "vol 10" };
+            String[] icons = { "⏮", "⏪", paused ? "▶" : "❚❚", "⏩", "⏭", "🔉", "🔊" };
+            String[] labels = { "前へ", "-10秒", paused ? "再生" : "一時停止", "+10秒", "次へ", "音量 −", "音量 ＋" };
+            for (int k = 0; k < 7; k++) {
+                r.set(bx0 + k * cw + gap, cy0 + gap, bx0 + (k + 1) * cw - gap, H - gap);
                 boolean down = pressedHit == hits.size();
                 addHit(r, cmds[k]);
                 if (down) r.inset(m * 0.03f, m * 0.03f);
-                int col = k == 3 ? 0xFFDC2626 : 0xFF1F2937;
+                int col = k == 2 ? 0xFFDC2626 : 0xFF1F2937;
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(down ? darken(col, 0.35f) : col);
                 cv.drawRoundRect(r, rad, rad, p);
