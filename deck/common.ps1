@@ -1513,6 +1513,12 @@ function Find-OpenWindow([string]$full) {
 function Find-AudioDev($all, $want) {
     foreach ($d in $all) { if ($want.id -and $d[0] -eq $want.id) { return , $d } }
     foreach ($d in $all) { if ($want.name -and $d[1] -eq $want.name) { return , $d } }
+    # ドライバーの入れ直しなどで id が変わり、名前に「2- 」のような番号が付くことがある → 番号を除いて比べる
+    if ($want.name) {
+        $norm = { param($s) ($s -replace '\(\d+-\s*', '(').Trim() }
+        $w = & $norm $want.name
+        foreach ($d in $all) { if ((& $norm $d[1]) -eq $w) { return , $d } }
+    }
     return $null
 }
 
