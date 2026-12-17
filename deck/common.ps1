@@ -102,9 +102,16 @@ public static class DeckInput {
         if (!GetCursorPos(out c)) { Send(new List<INPUT> { Mouse(0x0001, dx, dy, 0) }); return; }
         int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);   // 仮想画面 (全モニター)
         int x = Math.Max(vx, Math.Min(vx + vw - 1, c.x + dx)), y = Math.Max(vy, Math.Min(vy + vh - 1, c.y + dy));
-        int ax = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1)), ay = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
-        Send(new List<INPUT> { Mouse(0x0001 | 0x8000 | 0x4000 /* MOVE | ABSOLUTE | VIRTUALDESK */, ax, ay, 0) });
+        // 絶対座標の SendInput はペンタブレット扱いになり、環境によってカーソルが描かれなくなる
+        //   → SetCursorPos で位置を決め、普通のマウスと同じ相対移動 (0, 0) を送ってアプリに動きを知らせる
+        if (!SetCursorPos(x, y)) {
+            int ax = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1)), ay = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
+            Send(new List<INPUT> { Mouse(0x0001 | 0x8000 | 0x4000 /* MOVE | ABSOLUTE | VIRTUALDESK */, ax, ay, 0) });
+            return;
+        }
+        Send(new List<INPUT> { Mouse(0x0001, 0, 0, 0) });
     }
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     // b: l / r / m、op: down / up / click / dbl
     public static void MouseButton(string b, string op) {
         uint down = b == "r" ? 0x0008u : b == "m" ? 0x0020u : 0x0002u, up = down << 1;
