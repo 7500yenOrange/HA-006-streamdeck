@@ -1128,6 +1128,211 @@ public static class DeckIcon {
         } finally { DeleteObject(h); }
     }
 }
+
+// ---- モニターページ: PC の画面 (1 枚) を JPEG にして端末へ送り続け、端末のタッチでその画面を操作する ----
+//   端末 → "HELLO 幅 高さ 画面" (画面: auto / \\.\DISPLAYn / 番号)、その後 "T d|m|u x y" "TR x y" "TW 量" (x, y は 0〜65535)
+//   PC → [4 バイトの長さ (ビッグエンディアン)][JPEG] を変わった時だけ (最大 15 コマ/秒)
+public static class DeckScreen {
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int l, t, r, b; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MONITORINFOEX { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DISPLAY_DEVICE { public int cb; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString; public int StateFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey; }
+    delegate bool MonEnum(IntPtr h, IntPtr dc, ref RECT r, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonEnum f, IntPtr p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE dd, uint flags);
+    [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize, flags; public IntPtr h; public int x, y; }
+    [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO c);
+    [StructLayout(LayoutKind.Sequential)] struct ICONINFO { public bool fIcon; public int xHot, yHot; public IntPtr mask, color; }
+    [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr h, out ICONINFO i);
+    [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int w, int h, int step, IntPtr brush, int flags);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+
+    public class Mon { public string Name, Adapter; public System.Drawing.Rectangle B; public bool Primary; }
+    // 物理ピクセルで全モニターを列挙 (呼ぶスレッドを拡大率対応にしてから)
+    public static List<Mon> Monitors() {
+        var list = new List<Mon>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr dc, ref RECT r, IntPtr p) => {
+            var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+            if (GetMonitorInfo(h, ref mi)) {
+                var dd = new DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                string ad = "";
+                for (uint i = 0; EnumDisplayDevices(null, i, ref dd, 0); i++) { if (dd.DeviceName == mi.szDevice) { ad = dd.DeviceString; break; } dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE)); }
+                list.Add(new Mon { Name = mi.szDevice, Adapter = ad, Primary = (mi.dwFlags & 1) != 0,
+                    B = new System.Drawing.Rectangle(mi.rcMonitor.l, mi.rcMonitor.t, mi.rcMonitor.r - mi.rcMonitor.l, mi.rcMonitor.b - mi.rcMonitor.t) });
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+    public static string ListText() {
+        IntPtr old = SetThreadDpiAwarenessContext((IntPtr)(-4));
+        try { var sb = new System.Text.StringBuilder(); int k = 1; foreach (var m in Monitors()) sb.AppendLine(k++ + ": " + m.Name + " " + m.B + (m.Primary ? " (メイン)" : "") + " [" + m.Adapter + "]"); return sb.ToString(); }
+        finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+    }
+    // auto: 仮想ディスプレイ (アダプター名に Virtual / IddSample / Parsec など) → なければメイン以外で一番小さいもの → メイン
+    static Mon Pick(string spec) {
+        var all = Monitors();
+        if (all.Count == 0) return null;
+        int n;
+        if (int.TryParse(spec, out n) && n >= 1 && n <= all.Count) return all[n - 1];
+        foreach (var m in all) if (string.Equals(m.Name, spec, StringComparison.OrdinalIgnoreCase)) return m;
+        foreach (var m in all) { string a = m.Adapter.ToLowerInvariant(); if (a.Contains("virtual") || a.Contains("idd") || a.Contains("parsec") || a.Contains("spacedesk")) return m; }
+        Mon best = null;
+        foreach (var m in all) if (!m.Primary && (best == null || m.B.Width * m.B.Height < best.B.Width * best.B.Height)) best = m;
+        return best ?? all[0];
+    }
+
+    static Thread th;
+    public static string LastInfo = "";
+    public static void Start(int port) {
+        if (th != null) return;
+        th = new Thread(() => {
+            SetThreadDpiAwarenessContext((IntPtr)(-4));
+            var lis = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port);
+            lis.Start();
+            while (true) {
+                System.Net.Sockets.TcpClient c = null;
+                try { c = lis.AcceptTcpClient(); Serve(c); }
+                catch (Exception e) { LastInfo = "切断: " + e.Message; }
+                finally { if (c != null) c.Close(); if (leftDown) { DeckInput.MouseButton("l", "up"); leftDown = false; } }
+            }
+        });
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    static volatile bool leftDown;
+    static System.Drawing.Rectangle cur;   // 映している画面 (物理ピクセル)
+
+    static void Serve(System.Net.Sockets.TcpClient c) {
+        c.NoDelay = true;
+        var st = c.GetStream();
+        st.ReadTimeout = 15000;
+        var rd = new System.IO.StreamReader(st, new System.Text.UTF8Encoding(false));
+        string hello = rd.ReadLine();
+        if (hello == null || !hello.StartsWith("HELLO ")) return;
+        var hp = hello.Split(' ');
+        int maxW = 1024, maxH = 600; string spec = "auto";
+        if (hp.Length > 2) { int.TryParse(hp[1], out maxW); int.TryParse(hp[2], out maxH); }
+        if (hp.Length > 3) spec = hp[3];
+        maxW = Math.Max(160, Math.Min(4096, maxW)); maxH = Math.Max(120, Math.Min(4096, maxH));
+        var mon = Pick(spec);
+        if (mon == null) return;
+        cur = mon.B;
+        LastInfo = "表示中: " + mon.Name + " " + mon.B + " → 端末 " + maxW + "x" + maxH;
+        bool alive = true;
+        // 端末からのタッチ (別スレッド)
+        var inTh = new Thread(() => {
+            try {
+                SetThreadDpiAwarenessContext((IntPtr)(-4));
+                st.ReadTimeout = System.Threading.Timeout.Infinite;
+                string line;
+                while (alive && (line = rd.ReadLine()) != null) Touch(line);
+            } catch { }
+            alive = false;
+        });
+        inTh.IsBackground = true;
+        inTh.Start();
+
+        var enc = GetJpeg();
+        var ep = new System.Drawing.Imaging.EncoderParameters(1);
+        ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
+        System.Drawing.Bitmap shot = null, small = null;
+        int[] px = null;
+        long lastHash = 0; DateTime lastSend = DateTime.MinValue;
+        var hdr = new byte[4];
+        try {
+            while (alive) {
+                var t0 = DateTime.UtcNow;
+                var B = cur;
+                double sc = Math.Min(1.0, Math.Min((double)maxW / B.Width, (double)maxH / B.Height));
+                int ow = Math.Max(1, (int)(B.Width * sc)), oh = Math.Max(1, (int)(B.Height * sc));
+                if (shot == null || shot.Width != B.Width || shot.Height != B.Height) { if (shot != null) shot.Dispose(); shot = new System.Drawing.Bitmap(B.Width, B.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb); }
+                using (var g = System.Drawing.Graphics.FromImage(shot)) {
+                    try { g.CopyFromScreen(B.X, B.Y, 0, 0, B.Size, System.Drawing.CopyPixelOperation.SourceCopy); } catch { }   // ロック画面・UAC の間は失敗する
+                    DrawCursor(g, B);
+                }
+                System.Drawing.Bitmap outBmp = shot;
+                if (sc < 1.0) {
+                    if (small == null || small.Width != ow || small.Height != oh) { if (small != null) small.Dispose(); small = new System.Drawing.Bitmap(ow, oh, System.Drawing.Imaging.PixelFormat.Format32bppRgb); }
+                    using (var g = System.Drawing.Graphics.FromImage(small)) {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                        g.DrawImage(shot, 0, 0, ow, oh);
+                    }
+                    outBmp = small;
+                }
+                // 前と同じ画面なら送らない (2 秒に 1 回は送る)
+                var bd = outBmp.LockBits(new System.Drawing.Rectangle(0, 0, outBmp.Width, outBmp.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                int cnt = bd.Stride / 4 * bd.Height;
+                if (px == null || px.Length != cnt) px = new int[cnt];
+                Marshal.Copy(bd.Scan0, px, 0, cnt);
+                outBmp.UnlockBits(bd);
+                long hsh = 1469598103934665603L;
+                for (int i = 0; i < cnt; i += 3) hsh = (hsh ^ px[i]) * 1099511628211L;
+                if (hsh != lastHash || (DateTime.UtcNow - lastSend).TotalSeconds > 2) {
+                    using (var ms = new System.IO.MemoryStream()) {
+                        outBmp.Save(ms, enc, ep);
+                        int len = (int)ms.Length;
+                        hdr[0] = (byte)(len >> 24); hdr[1] = (byte)(len >> 16); hdr[2] = (byte)(len >> 8); hdr[3] = (byte)len;
+                        st.Write(hdr, 0, 4);
+                        st.Write(ms.GetBuffer(), 0, len);
+                    }
+                    lastHash = hsh; lastSend = DateTime.UtcNow;
+                }
+                int wait = 66 - (int)(DateTime.UtcNow - t0).TotalMilliseconds;
+                Thread.Sleep(Math.Max(5, wait));
+            }
+        } finally {
+            alive = false;
+            if (shot != null) shot.Dispose();
+            if (small != null) small.Dispose();
+        }
+    }
+
+    static System.Drawing.Imaging.ImageCodecInfo GetJpeg() {
+        foreach (var e in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()) if (e.MimeType == "image/jpeg") return e;
+        return null;
+    }
+
+    static void DrawCursor(System.Drawing.Graphics g, System.Drawing.Rectangle B) {
+        var ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+        if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0 || ci.h == IntPtr.Zero) return;
+        if (!B.Contains(ci.x, ci.y)) return;
+        ICONINFO ii;
+        int hx = 0, hy = 0;
+        if (GetIconInfo(ci.h, out ii)) { hx = ii.xHot; hy = ii.yHot; if (ii.mask != IntPtr.Zero) DeleteObject(ii.mask); if (ii.color != IntPtr.Zero) DeleteObject(ii.color); }
+        IntPtr dc = g.GetHdc();
+        try { DrawIconEx(dc, ci.x - B.X - hx, ci.y - B.Y - hy, ci.h, 0, 0, 0, IntPtr.Zero, 3 /* DI_NORMAL */); }
+        finally { g.ReleaseHdc(dc); }
+    }
+
+    static void MoveTo(string sx, string sy) {
+        int x, y;
+        if (!int.TryParse(sx, out x) || !int.TryParse(sy, out y)) return;
+        var B = cur;
+        x = Math.Max(0, Math.Min(65535, x)); y = Math.Max(0, Math.Min(65535, y));
+        SetCursorPos(B.X + (int)((long)x * (B.Width - 1) / 65535), B.Y + (int)((long)y * (B.Height - 1) / 65535));
+        DeckInput.MouseMove(0, 0);   // アプリに動きを知らせる
+    }
+
+    static void Touch(string line) {
+        var p = line.Split(' ');
+        try {
+            if (p[0] == "T" && p.Length >= 4) {
+                MoveTo(p[2], p[3]);
+                if (p[1] == "d") { DeckInput.MouseButton("l", "down"); leftDown = true; }
+                else if (p[1] == "u" && leftDown) { DeckInput.MouseButton("l", "up"); leftDown = false; }
+            } else if (p[0] == "TR" && p.Length >= 3) {
+                MoveTo(p[1], p[2]);
+                DeckInput.MouseButton("r", "click");
+            } else if (p[0] == "TW" && p.Length >= 2) {
+                int v; if (int.TryParse(p[1], out v)) DeckInput.Wheel(v, 0);
+            }
+        } catch { }
+    }
+}
 '@ -ReferencedAssemblies System.Drawing, System.Web.Extensions, System.Windows.Forms
 }
 

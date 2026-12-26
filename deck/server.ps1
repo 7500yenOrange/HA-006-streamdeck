@@ -881,6 +881,7 @@ function Sync-Device {
     $up = ($LASTEXITCODE -eq 0 -and "$state".Trim() -eq 'device')
     if ($up) {
         & $Adb reverse "tcp:$Port" "tcp:$Port" 2>$null | Out-Null
+        & $Adb reverse "tcp:$ScreenPort" "tcp:$ScreenPort" 2>$null | Out-Null   # モニターページの画面送り
         if (-not $script:DeviceUp) {
             Write-Host '[端末] 検出 → アプリを起動します' -ForegroundColor Green
             & $Adb shell input keyevent KEYCODE_WAKEUP 2>$null | Out-Null
@@ -920,6 +921,7 @@ catch { Write-Error "$(Split-Path $script:ConfigPath -Leaf) を読めません: 
 
 # ボタン配置エディタ (ブラウザ用) を別スレッドで起動
 $EditorPort = $Port + 1
+$ScreenPort = $Port + 3   # 8768: モニターページ
 $Shared = New-DeckShared   # エディタ/YouTube 拡張のスレッドと共有
 $Shared.ActiveProfile = $script:ProfileName
 Initialize-DeckUsage       # 押した回数・履歴 (usage.json) を読み込む
@@ -955,6 +957,10 @@ $cbPs = [powershell]::Create()
 $cbPs.Runspace = $cbRs
 [void]$cbPs.AddCommand((Join-Path $Here 'clip.ps1')).AddParameter('Shared', $Shared)
 $null = $cbPs.BeginInvoke()
+
+# モニターページ: PC の画面を端末へ送る (C# の別スレッド。端末が「モニター」ページを開いた時だけつながる)
+try { [DeckScreen]::Start($ScreenPort); Write-Host "モニターページ用の画面送り: 127.0.0.1:$ScreenPort" }
+catch { Write-Warning "画面送りを起動できませんでした: $($_.Exception.Message)" }
 
 Write-Host "Stream Deck サーバー起動 (127.0.0.1:$Port)。Ctrl+C で終了。" -ForegroundColor Cyan
 Write-Host "ボタンはエディタで保存すると即反映されます。"

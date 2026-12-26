@@ -213,7 +213,7 @@
       <label>背景 <input type="color" id="bg"></label>
       <label><input type="checkbox" id="nav"> 左下にページ切替</label>
       <label title="端末で押した回数をマスの右下に表示。一度も押していないボタンは薄く表示"><input type="checkbox" id="showUsage"> 押した回数</label>
-      <label>このページ <select id="ptype"><option value="">ボタン</option><option value="youtube">YouTube リモコン</option><option value="trackpad">トラックパッド</option></select></label>
+      <label>このページ <select id="ptype"><option value="">ボタン</option><option value="youtube">YouTube リモコン</option><option value="trackpad">トラックパッド</option><option value="monitor">モニター（PC の画面を映す）</option></select></label>
       <span class="spacer"></span>
       <button class="btn" id="renamePage">ページ名変更</button>
       <button class="btn danger" id="delPage">ページ削除</button>
@@ -1103,7 +1103,7 @@ function renderSettings() {
   $("orient").value = cfg.orientation || "landscape";
   $("bg").value = /^#[0-9a-f]{6}$/i.test(cfg.background || "") ? cfg.background : "#0b0c10";
   $("nav").checked = cfg.nav !== false;
-  $("ptype").value = ["youtube", "trackpad"].includes(page().type) ? page().type : "";
+  $("ptype").value = ["youtube", "trackpad", "monitor"].includes(page().type) ? page().type : "";
   $("delPage").disabled = cfg.pages.length < 2;
   renderPageApps();
   renderProfApps();
@@ -1176,6 +1176,23 @@ function renderGrid() {
       <label style="font-size:14px;margin-top:10px;display:flex;gap:8px;align-items:center;color:#e2e8f0"><input type="checkbox" id="ytAuto" ${page().auto !== false ? "checked" : ""}> YouTube の再生が始まったら自動でこのページを表示</label>
       <div style="font-size:12px;color:#94a3b8">YouTube のタブを閉じると元のページに戻ります（一時停止では戻りません）。</div></div>`;
     $("ytAuto").onchange = e => { if (e.target.checked) delete page().auto; else page().auto = false; markDirty(); };
+    $("overflow").textContent = "";
+    return;
+  }
+  if (page().type === "monitor") {
+    const pg = page();
+    g.style.gridTemplateColumns = "1fr"; g.style.gridTemplateRows = "1fr";
+    g.innerHTML = `<div style="color:#cbd5e1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:5%">
+      <div style="font-size:42px">🖥</div><div style="font-size:16px;font-weight:600">モニター</div>
+      <div style="font-size:13px;color:#94a3b8;line-height:1.7">PC の画面を 1 枚映して、タッチで操作します（約 15 コマ/秒。動画やゲームには向きません）。<br>
+      タップ = クリック / 触れたまま動かす = ドラッグ / 長押し = 右クリック / 2本指で上下 = スクロール<br>
+      左端の「‹›」をタップすると ◀ ▶（ページ切替）が出ます。ボタン配置はありません。<br>
+      仮想ディスプレイ（Virtual Display Driver）を入れて解像度を 1024×600 にすると、端末がそのまま拡張モニターになります。</div>
+      <label style="font-size:14px;margin-top:8px;color:#e2e8f0">映す画面 <input id="mon_disp" value="${esc(pg.display || "auto")}" style="width:160px"></label>
+      <div style="font-size:12px;color:#94a3b8">auto = 仮想ディスプレイ → なければメイン以外の画面。番号か \\\\.\\DISPLAYn でも指定できます。</div>
+      <pre id="mon_list" style="font-size:12px;color:#94a3b8;text-align:left;margin:4px 0 0">画面の一覧を読み込み中…</pre></div>`;
+    $("mon_disp").onchange = e => { const v = e.target.value.trim(); if (!v || v === "auto") delete pg.display; else pg.display = v; markDirty(); };
+    fetch("/api/monitors").then(r => r.text()).then(t => { const el = $("mon_list"); if (el) el.textContent = t || "（取得できませんでした）"; }).catch(() => {});
     $("overflow").textContent = "";
     return;
   }

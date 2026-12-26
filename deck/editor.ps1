@@ -162,6 +162,9 @@ function Invoke-EditorRequest($ctx) {
             Set-ActiveProfile $Dir $name
             Send-Text $ctx '{"ok":true}'
         }
+        'GET /api/monitors' {   # モニターページで映す画面の候補
+            Send-Text $ctx ([DeckScreen]::ListText()) 'text/plain; charset=utf-8'
+        }
         'GET /api/apps' {
             $script:StartApps = @(Get-StartApps)
             $list = @($script:StartApps | Sort-Object Name | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.AppID } })

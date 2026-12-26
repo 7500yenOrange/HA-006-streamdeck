@@ -804,6 +804,8 @@ public class MainActivity extends Activity {
                 return;
             }
 
+            if (isMon()) { mon().draw(cv); return; }
+            if (mon != null && mon.running) mon.stop();   // モニターページから離れたら画面送りを止める
             if (isYt()) { drawYt(cv); return; }
             if (isTp()) { tpad().draw(cv); return; }
 
@@ -1402,6 +1404,14 @@ public class MainActivity extends Activity {
             return pg != null && "trackpad".equals(pg.optString("type"));
         }
 
+        // ================= モニターページ ("type": "monitor") → Monitor.java =================
+        Monitor mon;
+        Monitor mon() { if (mon == null) mon = new Monitor(MainActivity.this, this); return mon; }
+        boolean isMon() {
+            JSONObject pg = pages().optJSONObject(page);
+            return pg != null && "monitor".equals(pg.optString("type"));
+        }
+
         void setYt(String json) {
             try {
                 JSONObject o = new JSONObject(json);
@@ -1730,7 +1740,7 @@ public class MainActivity extends Activity {
         int homePage;
 
         void auto(int n) {
-            if (isTp()) return;   // トラックパッドで操作中はアプリを切り替えてもページを変えない
+            if (isTp() || isMon()) return;   // トラックパッド・モニターで操作中はアプリを切り替えてもページを変えない
             int cnt = pages().length();
             if (n >= 0 && n < cnt) {
                 if (!autoActive) { homePage = page; autoActive = true; }
@@ -1747,6 +1757,7 @@ public class MainActivity extends Activity {
         void goPage(int n) {
             if (n < 0 || n >= pages().length()) return;
             if (tp != null && isTp() && n != page) tp.reset();
+            if (mon != null && isMon() && n != page) mon.stop();
             autoActive = false;
             page = n;
             folderPath.clear();
@@ -1758,6 +1769,7 @@ public class MainActivity extends Activity {
             int n = pages().length();
             if (n < 2) return;
             if (tp != null && isTp()) tp.reset();   // 押したままのクリック・キーを離してから
+            if (mon != null && isMon()) mon.stop();
             autoActive = false;   // 手動で切り替えたら、その場所に留まる
             page = ((page + d) % n + n) % n;
             folderPath.clear();
@@ -1794,6 +1806,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (swAnim != null && e.getActionMasked() == MotionEvent.ACTION_DOWN) swAnim.end();   // 前のスワイプの動きを終わらせてから
+            if (isMon()) return mon().onTouch(e);
             if (isTp()) return tpad().onTouch(e);
             if (isYt()) return ytTouch(e);
             switch (e.getActionMasked()) {
