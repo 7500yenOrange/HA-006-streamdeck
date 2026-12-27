@@ -8,6 +8,10 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'HA-006 Stream Deck.lnk'
 
 function Stop-DeckServer {
+    # 先に見張り (start-hidden.vbs) を止める。残すとサーバーを起動し直してしまう
+    Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" |
+        Where-Object { $_.CommandLine -like "*$Here\start-hidden.vbs*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $procs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
             Where-Object { $_.CommandLine -like '*server.ps1*' -and $_.ProcessId -ne $PID })
     foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force; Write-Host "サーバーを停止しました (PID $($p.ProcessId))" }

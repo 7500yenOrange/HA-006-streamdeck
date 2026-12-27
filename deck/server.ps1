@@ -902,7 +902,20 @@ catch {
     exit 0
 }
 
-# 画面なし (自動起動) の時も様子が分かるようにログを残す (起動ごとに上書き)
+# 画面なし (自動起動) の時も様子が分かるようにログを残す
+#   前回までの分は server.1.log (新しい) 〜 server.5.log (古い) に残す (止まった原因を後から調べるため)
+if ($Log) {
+    $cur = Join-Path $Here 'server.log'
+    if (Test-Path -LiteralPath $cur) {
+        try {
+            for ($k = 4; $k -ge 1; $k--) {
+                $old = Join-Path $Here "server.$k.log"
+                if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old (Join-Path $Here "server.$($k + 1).log") -Force -ErrorAction Stop }
+            }
+            Move-Item -LiteralPath $cur (Join-Path $Here 'server.1.log') -Force -ErrorAction Stop
+        } catch { Write-Warning "前回のログを残せませんでした: $($_.Exception.Message)" }
+    }
+}
 if ($Log) { try { Start-Transcript -Path (Join-Path $Here 'server.log') -Force | Out-Null } catch { } }
 
 $Adb = Find-Adb

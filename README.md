@@ -89,7 +89,8 @@ USB でつないだ Android 端末 **HA-006**（Android 6.0、横 1024×600）�
 | サーバーを止める | `deck/stop.bat` |
 | 自動起動をやめる / 戻す | `deck/autostart-off.bat` / `deck/autostart-on.bat` |
 | エディタを開く | `deck/edit.bat`（またはブラウザで http://localhost:8766/ ） |
-| サーバーの記録を見る | `deck/server.log`（画面なしで起動した時の記録。起動のたびに上書き） |
+| サーバーの記録を見る | `deck/server.log`（画面なしで起動した時の記録）。前回までの 5 回分は `server.1.log`（新しい）〜 `server.5.log`（古い） |
+| 途中で止まった時 | 画面なしで起動したサーバーは、止まると自動で起動し直す（通常 5〜10 秒後。すぐ止まるのが続く時は最長 60 秒おき）。止まった時刻は `deck/restart.log`。`stop.bat` で止めた時は起動し直さない |
 
 - サーバーが動いている時に `start.bat` を実行すると「すでに起動しています」と出て終わります。
 - プロジェクトのフォルダを外付けや別のドライブに置いている場合、サインイン時にそのドライブが使えないと自動起動に失敗します。その時は `start.bat` で起動してください。
@@ -422,5 +423,5 @@ Windows には Git を入れず、WSL の Ubuntu の Git を使っています�
 | `deck/icons/`、`deck/sounds/`、`deck/shortcuts/` | 自分の画像・効果音・ドラッグで追加したショートカット |
 | `deck/app/` | 端末アプリのソース・アイコン・署名鍵 |
 | `deck/youtube-extension/` | YouTube 用 Chrome 拡張機能 |
-| `deck/server.log`、`active-profile.txt`、`backups/` | 実行時の記録・状態・読み込み前のバックアップ |
+| `deck/server.log`、`server.1〜5.log`、`restart.log`、`active-profile.txt`、`backups/` | 実行時の記録・状態・読み込み前のバックアップ |
 | `deck/usage.json` | ボタンを押した回数・最近の操作（使用状況） |

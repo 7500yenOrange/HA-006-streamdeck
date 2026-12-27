@@ -5,6 +5,8 @@ deck/build/
 
 # 実行時のログ・状態
 deck/server.log
+deck/server.*.log
+deck/restart.log
 deck/active-profile.txt
 deck/backups/
 deck/usage.json
